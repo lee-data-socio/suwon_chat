@@ -18,7 +18,7 @@ PATH = Path(__file__).with_name("saved_answers.json")
 CHUNK = 12            # 한 번에 내보내는 글자 수 (받아 적는 것처럼 보이게)
 DELAY = 0.02          # 조각 사이 간격(초)
 # 이 오류로 대화가 시작도 못 했을 때 저장된 답변으로 넘어간다
-FALLBACK_CODES = {"no_api_key", "auth", "connection", "api_error", "server_error"}
+FALLBACK_CODES = {"no_api_key", "auth", "connection", "api_error", "server_error", "rate_limited"}
 
 
 def load(path: Path = PATH) -> dict:

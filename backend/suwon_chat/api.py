@@ -18,17 +18,20 @@
                            요청의 grounding(none|data|full, 기본 full)으로 대화 모델에 주는 근거를 고른다 (chat.GROUNDING)
     GET  /api/sessions     대화 기록 목록,  GET·PUT·DELETE /api/sessions/{id}  대화 하나
                            서버 메모리에만 둔다. 서버를 끄면 사라진다 (suwon_chat.sessions)
+                           X-Client-Id 헤더(브라우저마다 만든 무작위 id)로 기록을 나눈다
 """
 from __future__ import annotations
 
 import json
 import logging
 import threading
+import time
+from collections import deque
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Annotated, Literal
 
 import numpy as np
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi import Path as FastPath
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -112,7 +115,41 @@ def _guarded(embedder: LocalEmbedder):
     return embed
 
 
+class RateLimit:
+    """대화 요청을 1분 창으로 센다. 공개 주소로 배포했을 때 키 요금이 끝없이 나가지 않게 한다.
+
+    접속자(IP)마다 한도와 서버 전체 한도를 함께 둔다. IP는 프록시 머리말로 속일 수 있으므로 전체 한도가 마지막 둑이다.
+    한도가 0이면 그 한도는 쓰지 않는다.
+    """
+
+    def __init__(self, per_client: int, total: int, window: float = 60.0):
+        self.per_client, self.total, self.window = per_client, total, window
+        self._lock = threading.Lock()
+        self._all: deque[float] = deque()
+        self._by: dict[str, deque[float]] = {}
+
+    def allow(self, client: str, now: float | None = None) -> bool:
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            for q in (self._all, *self._by.values()):
+                while q and q[0] <= now - self.window:
+                    q.popleft()
+            self._by = {k: q for k, q in self._by.items() if q}
+            mine = self._by.setdefault(client, deque())
+            if (self.total and len(self._all) >= self.total) or (self.per_client and len(mine) >= self.per_client):
+                return False
+            self._all.append(now)
+            mine.append(now)
+            return True
+
+
+def client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    return forwarded.split(",")[0].strip() or (request.client.host if request.client else "?")
+
+
 app = FastAPI(title="수원서베이 시연 챗봇", lifespan=lifespan)
+chat_limit = RateLimit(config.CHAT_LIMIT_PER_MIN, config.CHAT_LIMIT_TOTAL_PER_MIN)
 sessions = SessionStore()     # 대화 기록. 서버 메모리에만 있다
 
 
@@ -243,7 +280,7 @@ def _sse(event: str, data: dict) -> str:
 
 
 @app.post("/api/chat")
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, request: Request):
     if req.messages[-1].role != "user" or not req.messages[-1].content.strip():
         raise HTTPException(400, "마지막 메시지는 비어 있지 않은 사용자 메시지여야 한다")
     panel = _valid_panel(req.panel) if req.grounding != "none" else None
@@ -254,6 +291,9 @@ async def chat(req: ChatRequest):
     async def live():
         if not chat_status()["available"]:
             yield "error", {"code": "no_api_key", "message": "대화 모델이 연결되지 않았습니다. 추천 질문은 저장된 답변으로 볼 수 있습니다."}
+            return
+        if not chat_limit.allow(client_ip(request)):
+            yield "error", {"code": "rate_limited", "message": "질문이 잠시 몰렸습니다. 1분쯤 뒤에 다시 물어 주세요."}
             return
         import anthropic
         # 발표 중에 오래 매달리지 않게 한다. 연결 5초, 응답 60초, 재시도 1번.
@@ -285,10 +325,11 @@ async def chat(req: ChatRequest):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-# 빌드한 화면(frontend/dist)을 같은 서버에서 내보낸다. 요청마다 파일을 찾으므로 화면을 다시 빌드해도
-# 서버를 다시 켤 필요가 없다. (개발 중에는 Vite 개발 서버가 /api를 이쪽으로 넘긴다.)
-# ---- 대화 기록 (서버 메모리에만) --------------------------------------------------
+# ---- 대화 기록 (서버 메모리에만, 브라우저마다 따로) ------------------------------------
 SESSION_ID = r"^[A-Za-z0-9-]{8,64}$"
+SESSION_MAX_BYTES = 5_000_000   # 대화 하나. 메시지 수 한도만으로는 한 사람이 서버 메모리를 다 채울 수 있다
+# 화면이 브라우저에 만들어 둔 무작위 id. 같은 서버에 붙은 다른 접속자의 기록과 섞이지 않게 한다
+Owner = Annotated[str, Header(alias="X-Client-Id", pattern=SESSION_ID)]
 
 
 class SessionIn(BaseModel):
@@ -298,30 +339,34 @@ class SessionIn(BaseModel):
 
 
 @app.get("/api/sessions")
-def list_sessions():
-    return sessions.listing()
+def list_sessions(owner: Owner):
+    return sessions.listing(owner)
 
 
 @app.get("/api/sessions/{sid}")
-def get_session(sid: str = FastPath(pattern=SESSION_ID)):
-    item = sessions.get(sid)
+def get_session(owner: Owner, sid: str = FastPath(pattern=SESSION_ID)):
+    item = sessions.get(owner, sid)
     if item is None:
         raise HTTPException(404, "없는 대화다 (서버를 다시 켜면 대화 기록은 지워진다)")
     return item
 
 
 @app.put("/api/sessions/{sid}")
-def save_session(body: SessionIn, sid: str = FastPath(pattern=SESSION_ID)):
-    return sessions.save(sid, body.title, body.messages)
+def save_session(body: SessionIn, owner: Owner, sid: str = FastPath(pattern=SESSION_ID)):
+    if len(json.dumps(body.messages, ensure_ascii=False).encode()) > SESSION_MAX_BYTES:
+        raise HTTPException(413, "대화가 너무 길어 저장하지 않았다")
+    return sessions.save(owner, sid, body.title, body.messages)
 
 
 @app.delete("/api/sessions/{sid}")
-def delete_session(sid: str = FastPath(pattern=SESSION_ID)):
-    if not sessions.delete(sid):
+def delete_session(owner: Owner, sid: str = FastPath(pattern=SESSION_ID)):
+    if not sessions.delete(owner, sid):
         raise HTTPException(404, "없는 대화다")
     return {"deleted": sid}
 
 
+# 빌드한 화면(frontend/dist)을 같은 서버에서 내보낸다. 요청마다 파일을 찾으므로 화면을 다시 빌드해도
+# 서버를 다시 켤 필요가 없다. (개발 중에는 Vite 개발 서버가 /api를 이쪽으로 넘긴다.)
 @app.get("/{path:path}", include_in_schema=False)
 def spa(path: str):
     if path == "api" or path.startswith("api/"):

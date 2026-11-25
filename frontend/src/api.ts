@@ -21,21 +21,55 @@ export const fetchChatStatus = () => get<ChatStatus>("/api/chat/status");
 export const fetchReport = (docId: string) => get<Report>(`/api/reports/${encodeURIComponent(docId)}`);
 
 // ---- 대화 기록 (서버 메모리에만 있다. 서버를 끄면 사라진다) ----
-export const fetchSessions = () => get<SessionSummary[]>("/api/sessions");
+// 기록은 브라우저마다 따로 둔다. 공개 주소로 배포했을 때 다른 접속자의 대화가 보이지 않게 한다.
+const CLIENT_STORE = "suwon-chat-client-id";
+let clientId: string | null = null;
+
+function getClientId(): string {
+  if (clientId) return clientId;
+  try {
+    clientId = localStorage.getItem(CLIENT_STORE);
+  } catch {
+    /* 저장소를 못 쓰면 이번 화면에서만 쓰는 id를 만든다 */
+  }
+  if (!clientId || !/^[A-Za-z0-9-]{8,64}$/.test(clientId)) {
+    // crypto.randomUUID는 https나 localhost에서만 있다. http로 IP 접속하면 다른 방법으로 만든다
+    clientId =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    try {
+      localStorage.setItem(CLIENT_STORE, clientId);
+    } catch {
+      /* 저장하지 못해도 이번 화면에서는 그대로 쓴다 */
+    }
+  }
+  return clientId;
+}
+
+const owner = () => ({ "X-Client-Id": getClientId() });
+
+async function getOwned<T>(url: string): Promise<T> {
+  const res = await fetch(url, { headers: owner() });
+  if (!res.ok) throw new Error(`${res.status}`);
+  return res.json() as Promise<T>;
+}
+
+export const fetchSessions = () => getOwned<SessionSummary[]>("/api/sessions");
 export const fetchSession = (id: string) =>
-  get<{ id: string; title: string; messages: ChatMessage[] }>(`/api/sessions/${encodeURIComponent(id)}`);
+  getOwned<{ id: string; title: string; messages: ChatMessage[] }>(`/api/sessions/${encodeURIComponent(id)}`);
 
 export async function saveSession(id: string, title: string, messages: ChatMessage[]): Promise<void> {
   const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...owner() },
     body: JSON.stringify({ title, messages }),
   });
   if (!res.ok) throw new Error(`${res.status}`);
 }
 
 export async function deleteSession(id: string): Promise<void> {
-  await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+  await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE", headers: owner() });
 }
 
 /** 문항과 관련된 참고 문서. 참고 문서가 연결되지 않았거나 실패하면 빈 목록으로 본다 (그 영역을 그리지 않는다). */

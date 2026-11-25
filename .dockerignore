@@ -1,0 +1,14 @@
+# 이미지에 넣지 않는 것: 비밀 값, 큰 원본·모델 파일, 만들어지는 파일
+.env
+.git
+.omc
+.vscode
+**/__pycache__
+**/node_modules
+frontend/dist
+adapters
+models
+source_data
+수원서베이_학습결과_정리본
+학습결과_정리본.zip
+ppt

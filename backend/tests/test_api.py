@@ -7,6 +7,7 @@ from suwon_chat import api
 @pytest.fixture()
 def client(service, report_index, concept_index, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(api, "chat_limit", api.RateLimit(0, 0))     # 요청 횟수 제한은 따로 시험한다
     with TestClient(api.app) as c:
         api.app.state.service = service      # 테스트용으로 새로 색인한 DB를 쓴다
         api.app.state.reports = report_index
@@ -211,29 +212,95 @@ def test_saved_answer_is_never_used_for_a_lower_grounding_level(client, saved_an
         assert [e for e, _ in events] == ["error"] and events[0][1]["code"] == "no_api_key"
 
 
-# ---- 대화 기록: 서버 메모리에만 둔다 ----------------------------------------------------
+# ---- 대화 기록: 서버 메모리에만, 브라우저마다 따로 둔다 ------------------------------------
+ME = {"X-Client-Id": "client-aaaa-1111"}
+OTHER = {"X-Client-Id": "client-bbbb-2222"}
+
+
 def test_sessions_are_saved_listed_loaded_and_deleted(client, monkeypatch):
     from suwon_chat.sessions import SessionStore
     monkeypatch.setattr(api, "sessions", SessionStore())
-    assert client.get("/api/sessions").json() == []
+    assert client.get("/api/sessions", headers=ME).json() == []
     msgs = [{"id": 1, "role": "user", "content": "형편 어때?", "parts": []},
             {"id": 2, "role": "assistant", "content": "답", "parts": [{"kind": "text", "text": "답"}]}]
-    saved = client.put("/api/sessions/abcd-1234", json={"title": "형편 어때?", "messages": msgs}).json()
+    saved = client.put("/api/sessions/abcd-1234", headers=ME, json={"title": "형편 어때?", "messages": msgs}).json()
     assert saved["count"] == 1 and saved["title"] == "형편 어때?"
-    client.put("/api/sessions/efgh-5678", json={"title": "", "messages": msgs})
-    listing = client.get("/api/sessions").json()
+    client.put("/api/sessions/efgh-5678", headers=ME, json={"title": "", "messages": msgs})
+    listing = client.get("/api/sessions", headers=ME).json()
     assert [s["id"] for s in listing] == ["efgh-5678", "abcd-1234"]      # 최근 것부터
     assert listing[0]["title"] == "새 대화"
-    assert client.get("/api/sessions/abcd-1234").json()["messages"] == msgs
-    assert client.delete("/api/sessions/abcd-1234").status_code == 200
-    assert client.get("/api/sessions/abcd-1234").status_code == 404
-    assert client.put("/api/sessions/../x", json={"messages": []}).status_code in (404, 405, 422)   # 저장되지 않는다
-    assert client.put("/api/sessions/short", json={"messages": []}).status_code == 422
+    assert client.get("/api/sessions/abcd-1234", headers=ME).json()["messages"] == msgs
+    assert client.delete("/api/sessions/abcd-1234", headers=ME).status_code == 200
+    assert client.get("/api/sessions/abcd-1234", headers=ME).status_code == 404
+    assert client.put("/api/sessions/../x", headers=ME, json={"messages": []}).status_code in (404, 405, 422)   # 저장되지 않는다
+    assert client.put("/api/sessions/short", headers=ME, json={"messages": []}).status_code == 422
+
+
+def test_sessions_of_another_browser_are_not_visible(client, monkeypatch):
+    from suwon_chat.sessions import SessionStore
+    monkeypatch.setattr(api, "sessions", SessionStore())
+    client.put("/api/sessions/abcd-1234", headers=ME, json={"title": "내 대화", "messages": []})
+    assert client.get("/api/sessions", headers=OTHER).json() == []
+    assert client.get("/api/sessions/abcd-1234", headers=OTHER).status_code == 404
+    assert client.delete("/api/sessions/abcd-1234", headers=OTHER).status_code == 404
+    assert [s["id"] for s in client.get("/api/sessions", headers=ME).json()] == ["abcd-1234"]
+    assert client.get("/api/sessions").status_code == 422                       # id 없이는 기록을 볼 수 없다
+    assert client.get("/api/sessions", headers={"X-Client-Id": "x"}).status_code == 422
 
 
 def test_session_store_drops_the_oldest_beyond_the_limit():
     from suwon_chat.sessions import SessionStore
-    store = SessionStore(max_sessions=2)
+    store = SessionStore(max_sessions=2, max_total=3)
     for sid in ("a0000001", "a0000002", "a0000003"):
-        store.save(sid, sid, [])
-    assert {s["id"] for s in store.listing()} == {"a0000002", "a0000003"}
+        store.save("me", sid, sid, [])
+    assert {s["id"] for s in store.listing("me")} == {"a0000002", "a0000003"}     # 브라우저 하나의 한도
+    store.save("other", "b0000001", "b", [])
+    store.save("other", "b0000002", "b", [])
+    assert {s["id"] for s in store.listing("me")} == {"a0000003"}                 # 서버 전체 한도
+    assert len(store.listing("other")) == 2
+
+
+def test_session_too_large_is_not_saved(client, monkeypatch):
+    from suwon_chat.sessions import SessionStore
+    monkeypatch.setattr(api, "sessions", SessionStore())
+    monkeypatch.setattr(api, "SESSION_MAX_BYTES", 1000)
+    big = [{"id": 1, "role": "user", "content": "가" * 1000}]
+    assert client.put("/api/sessions/abcd-1234", headers=ME, json={"title": "t", "messages": big}).status_code == 413
+    assert client.get("/api/sessions", headers=ME).json() == []
+
+
+# ---- 대화 요청 횟수 제한: 공개 주소에서 키 요금을 묶어 둔다 -----------------------------------
+def test_rate_limit_counts_per_client_and_in_total():
+    limit = api.RateLimit(per_client=2, total=3, window=60)
+    assert limit.allow("a", now=0) and limit.allow("a", now=1)
+    assert not limit.allow("a", now=2)                    # 접속자 한도
+    assert limit.allow("b", now=3)
+    assert not limit.allow("c", now=4)                    # 서버 전체 한도
+    assert limit.allow("a", now=61) and limit.allow("c", now=61.5)    # 1분이 지나면 다시 받는다
+    unlimited = api.RateLimit(0, 0)
+    assert all(unlimited.allow("a", now=0) for _ in range(100))
+
+
+def test_chat_over_the_limit_ends_with_an_error_and_never_calls_the_model(client, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    seen = {}
+    monkeypatch.setattr(api, "run_chat", _fake_run_chat(seen))
+    monkeypatch.setattr(api, "chat_limit", api.RateLimit(per_client=1, total=0))
+    body = {"messages": [{"role": "user", "content": "질문"}]}
+    assert "event: done" in client.post("/api/chat", json=body).text
+    seen.clear()
+    events = _events(client.post("/api/chat", json=body).text)
+    assert [e for e, _ in events] == ["error"] and events[0][1]["code"] == "rate_limited"
+    assert seen == {}
+    other = {"X-Forwarded-For": "203.0.113.9, 10.0.0.1"}            # 다른 접속자는 받는다
+    assert "event: done" in client.post("/api/chat", json=body, headers=other).text
+
+
+def test_scenario_over_the_limit_falls_back_to_the_saved_answer(client, saved_answers, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    full = api.RateLimit(per_client=0, total=1)
+    assert full.allow("someone-else")                                   # 전체 한도가 이미 찼다
+    monkeypatch.setattr(api, "chat_limit", full)
+    body = {"messages": [{"role": "user", "content": "점유형태별로 보여 줘"}], "scenario_id": "S1"}
+    names = [e for e, _ in _events(client.post("/api/chat", json=body).text)]
+    assert names[0] == "saved" and "error" not in names

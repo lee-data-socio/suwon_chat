@@ -76,9 +76,26 @@ python -m uvicorn suwon_chat.api:app --port 8000
 - `이 결과와 관련된 보고서가 있어?`
 - `반려동물이 있는지 연령별로 보여 줘` (예/아니오 문항)
 
-왼쪽 **대화 기록**에서 지난 대화를 다시 열거나 새 대화를 시작한다. 기록은 서버 메모리에만 있어서 서버를 끄면 사라진다(파일로 남기지 않는다).
+왼쪽 **대화 기록**에서 지난 대화를 다시 열거나 새 대화를 시작한다. 기록은 서버 메모리에만 있어서 서버를 끄면 사라진다(파일로 남기지 않는다). 브라우저마다 따로 두므로 같은 서버에 붙은 다른 사람의 기록은 보이지 않는다.
 
 답변 속 결과 카드의 **자세히 보기**를 누르면 오른쪽에 상세 패널이 열린다. 문항·속성·어댑터를 직접 바꾸고, 작년 실측이나 학습 전 모델을 함께 볼 수 있다. 참고 문서 카드를 누르면 문서 전체가 열린다.
+
+## 웹에 올리기 (Hugging Face Spaces)
+
+컨테이너 하나로 돈다(`Dockerfile`). 저장된 예측(`lookup`)만 쓰므로 GPU가 필요 없고, 무료 CPU Space(RAM 16GB)에서 돈다. 외부 DB는 쓰지 않는다.
+
+```bash
+pip install huggingface_hub
+hf auth login                                       # 쓰기 권한 토큰
+git commit ...                                      # 마지막 커밋만 올라간다
+python scripts/deploy_hf.py 아이디/suwon-chat --set-key   # Space를 만들고, .env의 ANTHROPIC_API_KEY를 Secret으로 넣고, 올린다
+```
+
+- 키는 Space 페이지의 **Settings → Variables and secrets**에서 `ANTHROPIC_API_KEY`(Secret)로 직접 넣어도 된다. 넣거나 바꾼 뒤에는 Space를 다시 시작한다. `CHAT_MODEL`도 같은 곳에서 Variable로 바꾼다.
+- 처음 빌드는 5~10분 걸린다. 진행은 Space 페이지의 Logs에서 본다. 48시간 동안 접속이 없으면 잠들고, 다음 접속 때 1~2분 걸려 깬다(대화 기록도 이때 지워진다).
+- **공개 Space에서는 주소를 아는 누구나 이 키로 대화한다.** 서버는 대화 요청을 1분에 접속자마다 8번, 전체 40번까지만 받는다(`CHAT_LIMIT_PER_MIN` · `CHAT_LIMIT_TOTAL_PER_MIN`). 넘으면 추천 질문은 저장된 답변으로, 직접 입력한 질문은 안내 문구로 끝난다. 그래도 Anthropic 콘솔에서 키의 월 사용 한도를 걸어 두고, 나만 쓰려면 `--private`로 만든다.
+- 올라가는 것: `backend/suwon_chat`, `data/`, `reports/`, `concepts/`, `frontend/`, `Dockerfile`. Space 소개는 `deploy/hf/README.md`다. 어댑터·원본 자료·`.env`는 올라가지 않는다.
+- 다른 곳에서 돌릴 때: `docker build -t suwon-chat . && docker run -p 7860:7860 -e ANTHROPIC_API_KEY=... suwon-chat`
 
 ## 예측을 가져오는 세 가지 방식
 
@@ -191,6 +208,7 @@ python -m pytest -q tests          # API 키도 GPU도 필요 없다
 |---|---|---|
 | `ANTHROPIC_API_KEY` | (없음) | 대화 모델 키 |
 | `CHAT_MODEL` · `CHAT_EFFORT` | `claude-haiku-5-5` · `low` | 대화 모델과 사고 깊이 |
+| `CHAT_LIMIT_PER_MIN` · `CHAT_LIMIT_TOTAL_PER_MIN` | `8` · `40` | 1분에 받는 대화 요청 수 (접속자 IP마다 · 서버 전체). `0`이면 제한하지 않는다 |
 | `PREDICT_BACKEND` | `lookup` | `lookup` · `live` · `gguf` |
 | `LIVE_BASE_MODEL` · `LIVE_DEVICE` · `LIVE_DTYPE` · `LIVE_4BIT` · `LIVE_BATCH` | Bllossom 8B · (자동) | `live`의 모델, 장치(`cuda`·`mps`·`xpu`·`cpu`), 정밀도, 4비트 여부, 묶음 크기 |
 | `GGUF_MODEL` · `GGUF_REPO` · `GGUF_FILE` · `GGUF_THREADS` | `./models/…Q4_K_M.gguf` | `gguf`의 모델 파일, 받을 곳, CPU 스레드 수 |
@@ -219,7 +237,8 @@ frontend/src/      화면 (React + TypeScript). 차트는 라이브러리 없이
 source_data/       앱이 읽는 원본 자료 (정리본에서 필요한 파일만 고른 것)
 adapters/          LoRA 어댑터 세 개 (safetensors와 llama.cpp용 gguf)
 reports/           시연용 가상 보고서 12편
-scripts/           서버 실행, 답변 확인·저장, 어댑터 변환, 자료 묶음 만들기
+scripts/           서버 실행, 답변 확인·저장, 어댑터 변환, 자료 묶음 만들기, Spaces에 올리기
+deploy/hf/         Spaces 소개(설정 머리말)
 docs/OVERVIEW.md   처음 보는 분을 위한 소개 (이상적인 구조, 지금의 구조, 실행 방식)
 ```
 

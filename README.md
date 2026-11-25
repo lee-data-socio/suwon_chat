@@ -80,9 +80,22 @@ python -m uvicorn suwon_chat.api:app --port 8000
 
 답변 속 결과 카드의 **자세히 보기**를 누르면 오른쪽에 상세 패널이 열린다. 문항·속성·어댑터를 직접 바꾸고, 작년 실측이나 학습 전 모델을 함께 볼 수 있다. 참고 문서 카드를 누르면 문서 전체가 열린다.
 
-## 웹에 올리기 (Hugging Face Spaces)
+## 내 PC에서 바로 공유하기 (무료, 가입 없음)
 
-컨테이너 하나로 돈다(`Dockerfile`). 저장된 예측(`lookup`)만 쓰므로 GPU가 필요 없고, 무료 CPU Space(RAM 16GB)에서 돈다. 외부 DB는 쓰지 않는다.
+시험 삼아 남에게 보여 줄 때는 이 PC에서 서버를 띄우고 공개 주소만 만든다. 성능은 이 PC 그대로다.
+
+```bash
+conda activate llm
+scripts/share.sh
+```
+
+- 화면에 나오는 `https://….pinggy-free.link` 주소를 보내면 누구나 브라우저로 연다. 키는 이 PC의 `.env`에 있고 바깥으로 나가지 않는다.
+- PC가 켜져 있고 그 창이 열려 있는 동안만 접속된다. 무료 터널은 60분마다 끊기고, 다시 열면 주소가 바뀐다.
+- 주소에 이 PC의 공인 IP가 들어간다.
+
+## 웹에 올리기 (Hugging Face Spaces, PRO 구독 필요)
+
+컨테이너 하나로 돈다(`Dockerfile`). 저장된 예측(`lookup`)만 쓰므로 GPU가 필요 없다. 외부 DB는 쓰지 않는다. 2026-11 기준 Docker Space는 무료 CPU라도 PRO 구독이 있어야 만들 수 있다. 메모리를 약 1.1GB 쓰므로 RAM 512MB짜리 무료 호스팅에는 들어가지 않는다.
 
 ```bash
 pip install huggingface_hub

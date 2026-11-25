@@ -94,6 +94,23 @@ scripts/share.sh
 - PC가 켜져 있고 그 창이 열려 있는 동안만 접속된다. 무료 터널은 60분마다 끊기고, 다시 열면 주소가 바뀐다.
 - 주소에 이 PC의 공인 IP가 들어간다.
 
+## 웹에 올리기 (Google Cloud Run, 고정 주소)
+
+내 PC를 꺼도 고정 주소(`https://….run.app`)로 열린다. 지금 `Dockerfile`을 Google 쪽에서 빌드해 띄운다. 아무도 쓰지 않으면 서버가 꺼져 요금이 나가지 않고, 다음 접속 때 20~30초 걸려 켜진다.
+
+```bash
+# 처음 한 번: console.cloud.google.com 에서 결제 계정과 프로젝트를 만들고, 이 PC에서 로그인
+gcloud auth login --no-launch-browser          # gcloud가 PATH에 없으면 ~/google-cloud-sdk/bin/gcloud
+# 올리기 (고친 뒤에도 같은 명령. 같은 주소에 덮어쓴다)
+scripts/deploy_cloudrun.sh 프로젝트ID
+```
+
+- `.env`의 `ANTHROPIC_API_KEY` · `APP_PASSWORD` · `CHAT_MODEL`을 서비스의 환경 변수로 넣는다. `.env` 파일 자체는 올라가지 않는다(`.gcloudignore`). 비밀번호나 키를 바꾸면 다시 올린다.
+- 지금 폴더의 파일이 올라간다(커밋하지 않은 변경도 들어간다).
+- 서버는 하나만 둔다(대화 기록이 서버 메모리에 있다). 서버가 꺼졌다 켜지면 대화 기록은 지워진다.
+- 새 프로젝트에서 처음 올릴 때 "default service account is missing required IAM permissions"로 실패하면, 빌드에 쓰는 기본 서비스 계정에 권한을 준다: `gcloud projects add-iam-policy-binding 프로젝트ID --member=serviceAccount:프로젝트번호-compute@developer.gserviceaccount.com --role=roles/run.builder`
+- 요금은 콘솔의 **결제 → 예산 및 알림**에서 예산을 걸어 지켜본다.
+
 ## 웹에 올리기 (Hugging Face Spaces, PRO 구독 필요)
 
 컨테이너 하나로 돈다(`Dockerfile`). 저장된 예측(`lookup`)만 쓰므로 GPU가 필요 없다. 외부 DB는 쓰지 않는다. 2026-11 기준 Docker Space는 무료 CPU라도 PRO 구독이 있어야 만들 수 있다. 메모리를 약 1.1GB 쓰므로 RAM 512MB짜리 무료 호스팅에는 들어가지 않는다.
@@ -252,7 +269,7 @@ frontend/src/      화면 (React + TypeScript). 차트는 라이브러리 없이
 source_data/       앱이 읽는 원본 자료 (정리본에서 필요한 파일만 고른 것)
 adapters/          LoRA 어댑터 세 개 (safetensors와 llama.cpp용 gguf)
 reports/           시연용 가상 보고서 12편
-scripts/           서버 실행, 답변 확인·저장, 어댑터 변환, 자료 묶음 만들기, Spaces에 올리기
+scripts/           서버 실행, 답변 확인·저장, 어댑터 변환, 자료 묶음 만들기, 공유(share.sh)·배포(deploy_cloudrun.sh, deploy_hf.py)
 deploy/hf/         Spaces 소개(설정 머리말)
 docs/OVERVIEW.md   처음 보는 분을 위한 소개 (이상적인 구조, 지금의 구조, 실행 방식)
 ```

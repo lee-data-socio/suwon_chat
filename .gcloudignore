@@ -1,0 +1,17 @@
+# Cloud Run에 올릴 때 빼는 것 (scripts/deploy_cloudrun.sh). 비밀 값, 큰 원본·모델 파일, 만들어지는 파일
+.gcloudignore
+.git
+.gitignore
+.env
+.omc
+.vscode
+**/__pycache__
+**/node_modules
+frontend/dist
+adapters/
+models/
+source_data/
+수원서베이_학습결과_정리본/
+학습결과_정리본.zip
+ppt/
+docs/

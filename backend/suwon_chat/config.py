@@ -64,9 +64,9 @@ GGUF_THREADS = int(_threads) if _threads.isdigit() else 0                       
 CHAT_MODEL = os.environ.get("CHAT_MODEL", "claude-haiku-5-5")
 CHAT_EFFORT = os.environ.get("CHAT_EFFORT", "low")
 CHAT_MAX_TOKENS = int(os.environ.get("CHAT_MAX_TOKENS", "8000"))
-# 1분에 받는 대화 요청 수 (접속자 IP마다, 서버 전체). 0이면 제한하지 않는다. 공개 주소에서 키 요금을 묶어 둔다
-CHAT_LIMIT_PER_MIN = int(os.environ.get("CHAT_LIMIT_PER_MIN", "8"))
-CHAT_LIMIT_TOTAL_PER_MIN = int(os.environ.get("CHAT_LIMIT_TOTAL_PER_MIN", "40"))
+# 1분에 받는 대화 요청 수 (접속자 IP마다, 서버 전체). 0(기본)이면 제한하지 않는다. 공개 주소에서 키 요금을 묶고 싶을 때 쓴다
+CHAT_LIMIT_PER_MIN = int(os.environ.get("CHAT_LIMIT_PER_MIN", "0"))
+CHAT_LIMIT_TOTAL_PER_MIN = int(os.environ.get("CHAT_LIMIT_TOTAL_PER_MIN", "0"))
 
 PREDICT_YEAR = 2025
 

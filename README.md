@@ -93,7 +93,7 @@ python scripts/deploy_hf.py 아이디/suwon-chat --set-key   # Space를 만들�
 
 - 키는 Space 페이지의 **Settings → Variables and secrets**에서 `ANTHROPIC_API_KEY`(Secret)로 직접 넣어도 된다. 넣거나 바꾼 뒤에는 Space를 다시 시작한다. `CHAT_MODEL`도 같은 곳에서 Variable로 바꾼다.
 - 처음 빌드는 5~10분 걸린다. 진행은 Space 페이지의 Logs에서 본다. 48시간 동안 접속이 없으면 잠들고, 다음 접속 때 1~2분 걸려 깬다(대화 기록도 이때 지워진다).
-- **공개 Space에서는 주소를 아는 누구나 이 키로 대화한다.** 서버는 대화 요청을 1분에 접속자마다 8번, 전체 40번까지만 받는다(`CHAT_LIMIT_PER_MIN` · `CHAT_LIMIT_TOTAL_PER_MIN`). 넘으면 추천 질문은 저장된 답변으로, 직접 입력한 질문은 안내 문구로 끝난다. 그래도 Anthropic 콘솔에서 키의 월 사용 한도를 걸어 두고, 나만 쓰려면 `--private`로 만든다.
+- **공개 Space에서는 주소를 아는 누구나 이 키로 대화한다.** 요청 수는 기본으로 제한하지 않는다. 묶고 싶으면 Space의 Variables에 `CHAT_LIMIT_PER_MIN`(접속자마다) · `CHAT_LIMIT_TOTAL_PER_MIN`(전체)을 넣는다. 넘으면 추천 질문은 저장된 답변으로, 직접 입력한 질문은 안내 문구로 끝난다. 나만 쓰려면 `--private`로 만든다.
 - 올라가는 것: `backend/suwon_chat`, `data/`, `reports/`, `concepts/`, `frontend/`, `Dockerfile`. Space 소개는 `deploy/hf/README.md`다. 어댑터·원본 자료·`.env`는 올라가지 않는다.
 - 다른 곳에서 돌릴 때: `docker build -t suwon-chat . && docker run -p 7860:7860 -e ANTHROPIC_API_KEY=... suwon-chat`
 
@@ -208,7 +208,7 @@ python -m pytest -q tests          # API 키도 GPU도 필요 없다
 |---|---|---|
 | `ANTHROPIC_API_KEY` | (없음) | 대화 모델 키 |
 | `CHAT_MODEL` · `CHAT_EFFORT` | `claude-haiku-5-5` · `low` | 대화 모델과 사고 깊이 |
-| `CHAT_LIMIT_PER_MIN` · `CHAT_LIMIT_TOTAL_PER_MIN` | `8` · `40` | 1분에 받는 대화 요청 수 (접속자 IP마다 · 서버 전체). `0`이면 제한하지 않는다 |
+| `CHAT_LIMIT_PER_MIN` · `CHAT_LIMIT_TOTAL_PER_MIN` | `0` · `0` | 1분에 받는 대화 요청 수 (접속자 IP마다 · 서버 전체). `0`이면 제한하지 않는다 |
 | `PREDICT_BACKEND` | `lookup` | `lookup` · `live` · `gguf` |
 | `LIVE_BASE_MODEL` · `LIVE_DEVICE` · `LIVE_DTYPE` · `LIVE_4BIT` · `LIVE_BATCH` | Bllossom 8B · (자동) | `live`의 모델, 장치(`cuda`·`mps`·`xpu`·`cpu`), 정밀도, 4비트 여부, 묶음 크기 |
 | `GGUF_MODEL` · `GGUF_REPO` · `GGUF_FILE` · `GGUF_THREADS` | `./models/…Q4_K_M.gguf` | `gguf`의 모델 파일, 받을 곳, CPU 스레드 수 |

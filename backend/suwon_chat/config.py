@@ -61,6 +61,9 @@ GGUF_MODEL = Path(os.environ.get("GGUF_MODEL", ROOT / "models" / GGUF_FILE))    
 _threads = os.environ.get("GGUF_THREADS", "").strip()
 GGUF_THREADS = int(_threads) if _threads.isdigit() else 0                        # 0이면 CPU 코어의 절반
 
+# 접속 비밀번호. 정하면 화면과 API 모두 이 비밀번호를 넣어야 열린다 (브라우저 로그인 창). 비우면 누구나 들어온다
+APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+
 CHAT_MODEL = os.environ.get("CHAT_MODEL", "claude-haiku-5-5")
 CHAT_EFFORT = os.environ.get("CHAT_EFFORT", "low")
 CHAT_MAX_TOKENS = int(os.environ.get("CHAT_MAX_TOKENS", "8000"))

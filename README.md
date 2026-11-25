@@ -90,6 +90,7 @@ scripts/share.sh
 ```
 
 - 화면에 나오는 `https://….pinggy-free.link` 주소를 보내면 누구나 브라우저로 연다. 키는 이 PC의 `.env`에 있고 바깥으로 나가지 않는다.
+- 켤 때 **접속 비밀번호**를 묻는다. 주소를 연 사람은 브라우저 로그인 창에 이름은 아무것이나, 비밀번호는 이 값을 넣어야 들어온다. 매번 묻지 않게 하려면 `.env`에 `APP_PASSWORD=…`를 적는다. 비우면 누구나 들어온다.
 - PC가 켜져 있고 그 창이 열려 있는 동안만 접속된다. 무료 터널은 60분마다 끊기고, 다시 열면 주소가 바뀐다.
 - 주소에 이 PC의 공인 IP가 들어간다.
 
@@ -220,6 +221,7 @@ python -m pytest -q tests          # API 키도 GPU도 필요 없다
 | 이름 | 기본값 | 뜻 |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | (없음) | 대화 모델 키 |
+| `APP_PASSWORD` | (없음) | 접속 비밀번호. 정하면 화면과 API 모두 브라우저 로그인 창으로 이 값을 받는다 (이름은 아무것이나) |
 | `CHAT_MODEL` · `CHAT_EFFORT` | `claude-haiku-5-5` · `low` | 대화 모델과 사고 깊이 |
 | `CHAT_LIMIT_PER_MIN` · `CHAT_LIMIT_TOTAL_PER_MIN` | `0` · `0` | 1분에 받는 대화 요청 수 (접속자 IP마다 · 서버 전체). `0`이면 제한하지 않는다 |
 | `PREDICT_BACKEND` | `lookup` | `lookup` · `live` · `gguf` |

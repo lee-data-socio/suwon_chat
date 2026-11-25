@@ -304,3 +304,34 @@ def test_scenario_over_the_limit_falls_back_to_the_saved_answer(client, saved_an
     body = {"messages": [{"role": "user", "content": "점유형태별로 보여 줘"}], "scenario_id": "S1"}
     names = [e for e, _ in _events(client.post("/api/chat", json=body).text)]
     assert names[0] == "saved" and "error" not in names
+
+
+# ---- 접속 비밀번호 (APP_PASSWORD): 공개 주소에서 아는 사람만 들어오게 한다 ---------------------------
+def _basic(user, password):
+    import base64
+    return {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()}
+
+
+def test_without_app_password_everyone_gets_in(client, monkeypatch):
+    monkeypatch.setattr(api.config, "APP_PASSWORD", "")
+    assert client.get("/api/meta").status_code == 200
+
+
+def test_app_password_is_required_for_every_page(client, monkeypatch):
+    monkeypatch.setattr(api.config, "APP_PASSWORD", "수원2026")
+    for path in ("/", "/api/meta", "/api/sessions"):
+        r = client.get(path)
+        assert r.status_code == 401 and r.headers["www-authenticate"].startswith("Basic")
+    assert client.get("/api/meta", headers=_basic("아무나", "틀림")).status_code == 401
+    assert client.get("/api/meta", headers={"Authorization": "Basic !!!"}).status_code == 401
+    assert client.get("/api/meta", headers={"Authorization": "Bearer pw"}).status_code == 401
+    assert client.get("/api/meta", headers=_basic("", "수원2026")).status_code == 200          # 이름은 아무것이나
+    assert client.get("/api/meta", headers=_basic("guest", "수원2026")).status_code == 200
+
+
+def test_chat_stream_works_behind_the_password(client, monkeypatch, saved_answers):
+    monkeypatch.setattr(api.config, "APP_PASSWORD", "pw")
+    body = {"messages": [{"role": "user", "content": "점유형태별로 보여 줘"}], "scenario_id": "S1"}
+    assert client.post("/api/chat", json=body).status_code == 401
+    names = [e for e, _ in _events(client.post("/api/chat", json=body, headers=_basic("", "pw")).text)]
+    assert names[0] == "saved" and names[-1] == "done"

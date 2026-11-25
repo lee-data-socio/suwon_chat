@@ -22,7 +22,10 @@
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import json
+import secrets
 import logging
 import threading
 import time
@@ -33,7 +36,7 @@ from typing import Annotated, Literal
 import numpy as np
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi import Path as FastPath
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import config
@@ -150,6 +153,27 @@ def client_ip(request: Request) -> str:
 
 app = FastAPI(title="수원서베이 시연 챗봇", lifespan=lifespan)
 chat_limit = RateLimit(config.CHAT_LIMIT_PER_MIN, config.CHAT_LIMIT_TOTAL_PER_MIN)
+
+
+def _password_ok(header: str) -> bool:
+    """HTTP 기본 인증 머리말의 비밀번호가 APP_PASSWORD와 같은가. 이름은 보지 않는다."""
+    scheme, _, value = header.partition(" ")
+    if scheme.lower() != "basic":
+        return False
+    try:
+        _, _, password = base64.b64decode(value, validate=True).decode("utf-8").partition(":")
+    except (binascii.Error, UnicodeDecodeError):
+        return False
+    return secrets.compare_digest(password.encode(), config.APP_PASSWORD.encode())
+
+
+@app.middleware("http")
+async def password_gate(request: Request, call_next):
+    """APP_PASSWORD를 정하면 모든 주소에 비밀번호를 받는다. 브라우저가 로그인 창을 띄우고, 한 번 넣으면 기억한다."""
+    if config.APP_PASSWORD and not _password_ok(request.headers.get("authorization", "")):
+        return PlainTextResponse("비밀번호가 필요합니다.", status_code=401,
+                                 headers={"WWW-Authenticate": 'Basic realm="suwon-chat", charset="UTF-8"'})
+    return await call_next(request)
 sessions = SessionStore()     # 대화 기록. 서버 메모리에만 있다
 
 

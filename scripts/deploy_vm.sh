@@ -4,8 +4,8 @@
 # - 화면을 다시 빌드하고, 백엔드 코드(backend/suwon_chat)와 빌드한 화면(frontend/dist)만 보낸다
 #   (커밋하지 않은 변경도 들어간다). .env, 모델, 데이터는 VM에 있는 것을 그대로 쓴다
 # - 22번 포트가 막힌 망에서도 되도록 IAP 터널로 접속한다
-# - 서버는 VM 안의 127.0.0.1:8000에 뜬다. 브라우저로 보려면 터널을 연다:
-#     gcloud compute ssh suwon-demo --zone asia-northeast3-a --tunnel-through-iap -- -L 8000:localhost:8000 -N
+# - 서버는 VM의 8000번에 뜨고, 고정 주소(https://suwon-chat-….run.app, Cloud Run 중계)로 열린다. docs/DEPLOY.md 2절
+# - 코드를 바꾸지 않았고 VM만 다시 켰다면 이 스크립트 대신 VM 안에서 bash ~/suwon_chat/scripts/vm_restart.sh 만 돌려도 된다
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VM="${VM:-suwon-demo}"

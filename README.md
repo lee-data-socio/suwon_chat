@@ -97,6 +97,10 @@ scripts/share.sh
 
 ## 웹에 올리기 (Google Cloud Run, 고정 주소)
 
+> 지금 시연 주소(`https://suwon-chat-64pf6m6n3a-du.a.run.app`)는 앱 전체가 아니라 **GPU VM 앞의 중계**다
+> (`scripts/deploy_cloudrun_proxy.sh`, 구조와 사용법은 docs/DEPLOY.md 2절). 아래 `deploy_cloudrun.sh`는 GPU 없이
+> 앱 전체를 Cloud Run에 올리는 예전 방식이라, 돌리면 중계를 덮어쓴다.
+
 내 PC를 꺼도 고정 주소(`https://….run.app`)로 열린다. 지금 `Dockerfile`을 Google 쪽에서 빌드해 띄운다. 아무도 쓰지 않으면 서버가 꺼져 요금이 나가지 않고, 다음 접속 때 20~30초 걸려 켜진다.
 
 ```bash
@@ -287,7 +291,7 @@ frontend/src/      화면 (React + TypeScript). 차트는 라이브러리 없이
 source_data/       앱이 읽는 원본 자료 (정리본에서 필요한 파일만 고른 것)
 adapters/          LoRA 어댑터 세 개 (safetensors와 llama.cpp용 gguf)
 reports/           시연용 가상 보고서 12편
-scripts/           서버 실행, 답변 확인·저장, 어댑터 변환, 자료 묶음 만들기, 공유(share.sh)·배포(deploy_cloudrun.sh, deploy_vm.sh, deploy_hf.py)
+scripts/           서버 실행, 답변 확인·저장, 어댑터 변환, 자료 묶음 만들기, 공유(share.sh)·배포(deploy_vm.sh, deploy_cloudrun_proxy.sh, vm_tunnel.sh, deploy_cloudrun.sh, deploy_hf.py)
 deploy/hf/         Spaces 소개(설정 머리말)
 docs/OVERVIEW.md   처음 보는 분을 위한 소개 (이상적인 구조, 지금의 구조, 실행 방식)
 ```

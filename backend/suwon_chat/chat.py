@@ -348,10 +348,12 @@ def _run_tool(service: Service, reports, name: str, args: dict, concepts=None) -
         found = concepts.search(str(args.get("query", "")))
         if found:
             summary = {q["qkey"]: q for q in service.questions()}
+            # 유사도는 화면의 작업 과정에만 보인다(TRACE). 대화 LLM이 받는 결과는 그대로다
             return {"안내": "개념 사전으로 찾은 문항이다. 가까운 순이다. 질문의 뜻에 맞는 것을 고른다.",
                     "결과": [{"qkey": f["qkey"], "종류": summary[f["qkey"]]["scale_type"],
                              "문구": summary[f["qkey"]]["text"], "보기": summary[f["qkey"]]["options"],
-                             "개념": f["concept"], "정의": f["definition"]} for f in found]}, []
+                             "개념": f["concept"], "정의": f["definition"]} for f in found]}, \
+                [(TRACE, {"scores": {f["qkey"]: f["score"] for f in found}})]
         # 임베딩 모델을 못 쓰면 단어 검색으로 넘어간다
     if name == "search_questions":
         hits = service.questions(str(args.get("query", "")), limit=8)
@@ -367,8 +369,9 @@ def _run_tool(service: Service, reports, name: str, args: dict, concepts=None) -
         # 그 문항을 다룬 참고 문서를 화면에 카드로 띄우고, 대화 LLM에도 주어 수치의 해석에 인용하게 한다.
         # (시연용 결정, 2026-11-15: 문서를 답변 밑에 따로 두지 말고 해석으로 녹여 달라는 요청)
         if reports and reports.available:
-            items = reports.for_question(qkey)
-            events.append(("context", {"qkey": qkey, "query": prediction["question"]["text"], "items": items}))
+            found = reports.lookup_question(qkey)
+            items = found.pop("items")
+            events.append(("context", {"qkey": qkey, "query": prediction["question"]["text"], "items": items, **found}))
             brief["참고_문서"] = _documents_for_model(reports, items)
         return brief, events
     if name == "predict_new_question":
@@ -378,8 +381,9 @@ def _run_tool(service: Service, reports, name: str, args: dict, concepts=None) -
         events = [("new_prediction", {"prediction": prediction})]
         brief = service.new_prediction_brief(prediction)
         if reports and reports.available:
-            items = reports.search(prediction["question"]["text"])
-            events.append(("context", {"qkey": None, "query": prediction["question"]["text"], "items": items}))
+            found = reports.lookup(prediction["question"]["text"])
+            items = found.pop("items")
+            events.append(("context", {"qkey": None, "query": prediction["question"]["text"], "items": items, **found}))
             brief["참고_문서"] = _documents_for_model(reports, items)
         return brief, events
     if name == "compare_groups":
@@ -393,11 +397,12 @@ def _run_tool(service: Service, reports, name: str, args: dict, concepts=None) -
         return brief, [_panel_event(service, qkey, top_attribute, adapter)]
     if name == "search_reports" and reports and reports.available:
         query = str(args.get("query", ""))
-        items = reports.search(query)
+        found = reports.lookup(query)
+        items = found.pop("items")
         result = {"안내": "아래는 참고 문서에서 찾은 대목이다. 예측에 쓰이지 않은 자료다. 가상_문서가 참이면 시연용으로 만든 문서다(화면에 표시되므로 답변에는 쓰지 않는다).",
                   "결과": [{"문서_제목": it["title"], "쪽": it["page"], "가상_문서": it["synthetic"],
                            "문서_요약": it["summary"], "본문": plain(it["text"])} for it in items]}
-        return result, [("context", {"qkey": None, "query": query, "items": items})]
+        return result, [("context", {"qkey": None, "query": query, "items": items, **found})]
     raise NotFound(f"없는 도구: {name}")
 
 
@@ -551,6 +556,9 @@ def _step_result(service: Service, name: str, result: dict) -> dict:
     if name == "predict_new_question":
         return {"summary": "새 문항의 집단별 분포 예측 (실측이 없는 실험적 예측)"}
     return {"summary": "완료"}
+
+
+TRACE = "trace"     # 도구가 화면의 작업 과정에만 보탤 값. 이벤트로 내보내지 않는다
 
 
 FLOW_PREVIEW = 80     # 메시지 흐름에 보일 글의 앞부분 길이
@@ -755,17 +763,28 @@ async def run_chat(model, service: Service, history: list[dict], panel: dict | N
                                "ms": elapsed()}
                 continue
             ms = elapsed()
-            for event in result.artifact or []:
-                yield event
+            artifact = result.artifact or []
+            for event in artifact:
+                if event[0] != TRACE:
+                    yield event
             messages.append(result)
             try:
                 shown = _step_result(service, name, json.loads(result.content))
             except Exception:
                 log.exception("작업 과정 요약 실패: %s", name)
                 shown = {"summary": "완료"}
+            # 문항 후보마다 질문과의 코사인 유사도 (개념 사전 검색일 때만)
+            scores = next((d["scores"] for e, d in artifact if e == TRACE), {})
+            for c in shown.get("candidates", []):
+                if c["qkey"] in scores:
+                    c["score"] = scores[c["qkey"]]
             # 도구 안에서 근거 문서 검색(RAG)으로 찾은 대목. 예측 도구는 문항에 맞는 문서를 스스로 찾아 함께 넘긴다
+            contexts = [d for e, d in artifact if e == "context"]
             docs = [{"title": it["title"].replace(SYNTHETIC_TAG, "").strip(), "page": it["page"], "score": it["score"]}
-                    for e, d in (result.artifact or []) if e == "context" for it in d["items"]]
+                    for d in contexts for it in d["items"]]
+            if contexts and not docs:
+                # 문서를 찾아봤지만 기준을 넘는 대목이 없었다. 안 찾은 것과 구분해 보인다
+                shown["no_documents"] = {"best": contexts[0].get("best"), "min_score": contexts[0].get("min_score")}
             if docs:
                 shown["documents"] = docs
                 if name != "search_reports":

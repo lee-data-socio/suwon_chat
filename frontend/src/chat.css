@@ -1187,6 +1187,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.trace-cands .trace-score {
+  margin-left: 6px;
+  font-weight: 400;
+}
+
 .trace-raw summary {
   width: fit-content;
   color: var(--ink-3);

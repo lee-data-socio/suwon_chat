@@ -230,22 +230,36 @@ class ReportIndex:
         return [self._item(i, s) for i, s in ranked if s >= self.min_score and s >= top - self.margin]
 
     def for_question(self, qkey: str) -> list[dict]:
+        return self.lookup_question(qkey)["items"]
+
+    def lookup_question(self, qkey: str) -> dict:
+        """for_question과 같되, 화면의 작업 과정에 보일 설명도 준다.
+        best: 가장 가까운 대목의 코사인 유사도, min_score: 넘어야 했던 기준
+        (이 문항을 다룬다고 적힌 문서는 기준 없이 붙이므로 None)."""
         entry = self.by_question.get(qkey)
-        if not entry:
-            return []
+        if not entry or not entry["hits"]:
+            return {"items": [], "best": None, "min_score": None}
+        best = entry["hits"][0][1]
         if entry["listed"]:
-            return [self._item(i, s) for i, s in entry["hits"]]
-        top = entry["hits"][:1]
-        return [self._item(i, s) for i, s in top if s >= self.unlisted_min_score]
+            return {"items": [self._item(i, s) for i, s in entry["hits"]], "best": best, "min_score": None}
+        items = [self._item(i, s) for i, s in entry["hits"][:1] if s >= self.unlisted_min_score]
+        return {"items": items, "best": best, "min_score": self.unlisted_min_score}
 
     def search(self, query: str, k: int = TOP_K) -> list[dict]:
+        return self.lookup(query, k)["items"]
+
+    def lookup(self, query: str, k: int = TOP_K) -> dict:
+        """search와 같되, 가장 가까운 대목의 유사도(best)와 기준(min_score)도 준다. 못 찾은 까닭을 화면에 보이려고 쓴다."""
+        none = {"items": [], "best": None, "min_score": self.min_score}
         if not self.available or self.embed is None or not query.strip():
-            return []
+            return none
         qvec = self.embed([query.strip()], "query")
         if qvec.shape[1] != self.vectors.shape[1]:
-            return []                      # 임베딩 모델을 쓰지 못했다
+            return none                    # 임베딩 모델을 쓰지 못했다
         scores = (qvec @ self.vectors.T)[0]
-        return self._keep(_rank(scores, self.chunks, k))
+        ranked = _rank(scores, self.chunks, k)
+        best = round(ranked[0][1], 4) if ranked else None
+        return {"items": self._keep(ranked), "best": best, "min_score": self.min_score}
 
     def document(self, doc_id: str) -> dict | None:
         return self.documents.get(doc_id)

@@ -211,6 +211,8 @@ export interface AgentStep {
   candidates?: QuestionCandidate[];
   /** 근거 문서 검색(RAG)으로 찾은 대목 */
   documents?: StepDocument[];
+  /** 근거 문서를 찾아봤지만 기준을 넘는 대목이 없었다 */
+  no_documents?: NoDocuments;
   /** 도구를 실행하는 데 걸린 시간 */
   ms?: number;
 }
@@ -222,12 +224,20 @@ export interface StepDocument {
   score: number;
 }
 
+/** 문서를 못 붙인 까닭. best: 가장 가까운 대목의 코사인 유사도, min_score: 넘어야 했던 기준 (없으면 null) */
+export interface NoDocuments {
+  best: number | null;
+  min_score: number | null;
+}
+
 /** 문항 검색이 찾은 문항 후보 하나 */
 export interface QuestionCandidate {
   qkey: string;
   text: string;
   /** 개념 사전 검색일 때 그 문항의 개념 */
   concept: string | null;
+  /** 개념 사전 검색일 때 질문과 그 문항의 코사인 유사도 */
+  score?: number;
 }
 
 /** 대화 LLM과 실제로 주고받은 LangChain 메시지 하나 (화면의 '메시지 흐름' 그림). 서버의 chat.message_flow가 만든다 */

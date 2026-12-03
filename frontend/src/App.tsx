@@ -360,6 +360,7 @@ export default function App() {
                           summary: e.summary,
                           candidates: e.candidates,
                           documents: e.documents,
+                          no_documents: e.no_documents,
                           ms: e.ms,
                         }
                       : s,

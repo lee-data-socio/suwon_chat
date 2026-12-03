@@ -183,3 +183,31 @@ def test_agent_step_shows_the_documents_found_inside_the_prediction_tool(service
     assert len(end["documents"]) == len(context["items"]) > 0
     assert all("[시연용" not in d["title"] and d["page"] >= 1 for d in end["documents"])
     assert "근거 문서 검색(RAG)" in end["summary"]
+
+
+def test_lookup_tells_why_no_document_was_attached(report_index, tmp_path):
+    """못 찾았을 때도 가장 가까운 대목의 유사도와 넘어야 했던 기준을 준다 (작업 과정의 '관련 문서 없음')."""
+    top = report_index.search("버스 인프라")[0]["score"]
+    strict = ReportIndex.__new__(ReportIndex)
+    strict.__dict__.update(report_index.__dict__)
+    strict.min_score = top + 0.01
+    assert strict.lookup("버스 인프라") == {"items": [], "best": top, "min_score": top + 0.01}
+    listed = report_index.lookup_question("q51_1_W2025")
+    assert listed["items"] and listed["min_score"] is None                   # 적힌 문서는 기준 없이 붙는다
+    assert report_index.lookup_question("q189_W2024") == {"items": [], "best": None, "min_score": None}
+
+
+def test_agent_step_says_no_document_when_all_fell_below_the_threshold(service, report_index):
+    """문서를 찾아봤지만 기준을 넘는 대목이 없으면, 안 찾은 것과 구분해 '관련 문서 없음'과 유사도를 보인다."""
+    strict = ReportIndex.__new__(ReportIndex)
+    strict.__dict__.update(report_index.__dict__)
+    strict.min_score = 1.01
+    client = FakeClient([{"tools": [("search_reports", {"query": "버스 인프라"})], "stop": "tool_use"}, {"text": ["없습니다."]}])
+    events = collect(client, service, [{"role": "user", "content": "버스 보고서"}], reports=strict)
+    end = next(d for e, d in events if e == "step" and d["phase"] == "end")
+    assert "documents" not in end and end["no_documents"]["min_score"] == 1.01
+    assert 0 < end["no_documents"]["best"] < 1.01
+    client = FakeClient([{"tools": [("search_reports", {"query": "버스 인프라"})], "stop": "tool_use"}, {"text": ["네."]}])
+    events = collect(client, service, [{"role": "user", "content": "버스 보고서"}], reports=report_index)
+    end = next(d for e, d in events if e == "step" and d["phase"] == "end")
+    assert end["documents"] and "no_documents" not in end                    # 찾았으면 그 표시는 없다

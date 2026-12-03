@@ -403,6 +403,11 @@ def test_agent_steps_show_each_tool_call_its_input_and_result(service, report_in
     assert search["label"] == "문항 검색(RAG)" and search["input"] == [["검색어", q]] and search["raw"] == {"query": q}
     assert found["id"] == search["id"] and found["ok"] and isinstance(found["ms"], int)
     assert "개념 사전" in found["summary"] and found["candidates"] and found["candidates"][0]["concept"]
+    scores = [c["score"] for c in found["candidates"]]                  # 후보마다 질문과의 코사인 유사도, 가까운 순
+    assert all(isinstance(x, float) for x in scores) and scores == sorted(scores, reverse=True)
+    assert "trace" not in [e for e, _ in events]                        # 유사도는 작업 과정에만, 따로 이벤트로 나가지 않는다
+    sent = json.loads(client.calls[1]["messages"][-1]["content"][0]["content"])
+    assert "score" not in str(sent) and "유사도" not in str(sent)        # 대화 LLM이 받는 결과는 그대로다
     assert predict["label"] == "응답 분포 예측"
     assert ["속성", "점유형태"] in predict["input"] and ["어댑터", "전체 학습 어댑터"] in predict["input"]
     assert "q189" not in str(predict["input"])                          # 문항 키가 아니라 문구로 보인다

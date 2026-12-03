@@ -2,10 +2,16 @@ import { useState } from "react";
 import { Bot, Check, ChevronDown, CircleCheck, CircleX, FileText, LoaderCircle, MessageSquare, PencilLine, Workflow } from "lucide-react";
 import type { Theme } from "../lib/color";
 import { flowMermaid } from "../lib/flowMermaid";
-import type { AgentStep, FlowMessage } from "../types";
+import type { AgentStep, FlowMessage, NoDocuments } from "../types";
 import { FlowModal } from "./FlowModal";
 
 const seconds = (ms: number) => (ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}초`);
+
+/** 문서를 찾아봤지만 붙이지 않은 까닭. 가장 가까운 쪽도 기준 유사도에 못 미쳤다 */
+const noDocuments = ({ best, min_score }: NoDocuments) =>
+  best !== null && min_score !== null
+    ? `관련 문서 없음 (가장 가까운 쪽 유사도 ${best.toFixed(2)} < 기준 ${min_score.toFixed(2)})`
+    : "관련 문서 없음";
 
 /**
  * 에이전트 작업 과정. 대화 LLM이 질문을 읽고 어떤 도구를 어떤 입력으로 불렀는지,
@@ -130,6 +136,7 @@ function Step({ s, picked }: { s: AgentStep; picked: Set<string> }) {
             <li key={c.qkey} className={picked.has(c.qkey) ? "is-picked" : undefined}>
               <span>{c.text}</span>
               {c.concept && <span className="trace-concept">{c.concept}</span>}
+              {c.score !== undefined && <span className="trace-score">유사도 {c.score.toFixed(2)}</span>}
               {picked.has(c.qkey) && (
                 <span className="trace-picked">
                   <Check size={11} aria-hidden /> 고른 문항
@@ -150,6 +157,11 @@ function Step({ s, picked }: { s: AgentStep; picked: Set<string> }) {
               </li>
             ))}
           </ol>
+        </div>
+      )}
+      {s.no_documents && (
+        <div className="trace-docs">
+          <span className="trace-docs-head">근거 문서 검색(RAG) · {noDocuments(s.no_documents)}</span>
         </div>
       )}
       {s.tool && (

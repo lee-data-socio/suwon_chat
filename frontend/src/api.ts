@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatStatus, CompareKey, ContextItem, ContextResult, Meta, PanelState, Prediction, QuestionSummary, Report, Scenario, SessionSummary, QuestionCandidate, StepDocument, FlowMessage } from "./types";
+import type { ChatMessage, ChatStatus, CompareKey, ContextItem, ContextResult, Meta, PanelState, Prediction, QuestionSummary, Report, Scenario, SessionSummary, QuestionCandidate, StepDocument, NoDocuments, FlowMessage } from "./types";
 
 async function get<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -130,6 +130,7 @@ export type ChatEvent =
       summary?: string;
       candidates?: QuestionCandidate[];
       documents?: StepDocument[];
+      no_documents?: NoDocuments;
       ms?: number;
     }
   | { type: "new_prediction"; prediction: Prediction }

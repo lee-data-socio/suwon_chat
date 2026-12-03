@@ -1,53 +1,111 @@
-"""대화 루프를 가짜 Claude 클라이언트로 돌려 본다. 실제 API는 부르지 않는다."""
+"""대화 루프를 가짜 대화 모델로 돌려 본다. 실제 API는 부르지 않는다.
+
+가짜 모델은 LangChain 채팅 모델처럼 bind_tools·astream을 받는다. 받은 요청은 실제 ChatAnthropic이 만드는
+요청 본문(API에 나갈 그대로)으로 바꿔 `calls`에 남긴다.
+"""
 import asyncio
 import json
-from types import SimpleNamespace
+import os
+from unittest import mock
+
+from langchain_core.messages import AIMessageChunk
 
 from suwon_chat import chat
 from suwon_chat.chat import run_chat, system_prompt, tools
 
 
-class FakeStream:
-    def __init__(self, turn):
-        self.turn = turn
+def _real_model():
+    with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test"}):
+        return chat.chat_model()
 
-    async def __aenter__(self):
-        return self
 
-    async def __aexit__(self, *exc):
-        return False
+class _Bound:
+    def __init__(self, fake, tools, kwargs):
+        self.fake, self.tools, self.kwargs = fake, tools, kwargs
 
-    def __aiter__(self):
-        async def gen():
-            for text in self.turn.get("text", []):
-                yield SimpleNamespace(type="text", text=text)
-        return gen()
-
-    async def get_final_message(self):
-        content = [SimpleNamespace(type="thinking", thinking="", signature="sig")]
-        content += [SimpleNamespace(type="text", text=t) for t in self.turn.get("text", [])]
-        content += [SimpleNamespace(type="tool_use", id=f"tu_{i}", name=name, input=args)
-                    for i, (name, args) in enumerate(self.turn.get("tools", []))]
-        return SimpleNamespace(content=content, stop_reason=self.turn.get("stop", "end_turn"))
+    def astream(self, messages):
+        return self.fake._stream(messages, self.tools, self.kwargs)
 
 
 class FakeClient:
-    """미리 정한 차례대로 응답한다. 받은 요청은 `calls`에 남긴다."""
+    """미리 정한 차례대로 응답한다. 받은 요청은 `calls`에 API 요청 본문으로 남긴다."""
 
     def __init__(self, turns):
         self.turns = list(turns)
         self.calls = []
-        self.messages = SimpleNamespace(stream=self._stream)
+        self.real = _real_model()
 
-    def _stream(self, **kwargs):
-        self.calls.append({**kwargs, "messages": list(kwargs["messages"])})
-        return FakeStream(self.turns.pop(0))
+    def bind_tools(self, tools, **kwargs):
+        return _Bound(self, tools, kwargs)
+
+    def astream(self, messages):
+        return self._stream(messages, None, {})
+
+    async def _stream(self, messages, tools, kwargs):
+        bound = self.real.bind_tools(tools, **kwargs).kwargs if tools is not None else {}
+        payload = self.real._get_request_payload(list(messages), **bound)
+        self.calls.append(json.loads(json.dumps(payload, ensure_ascii=False, default=str)))
+        turn = self.turns.pop(0)
+        yield AIMessageChunk(content=[{"type": "thinking", "thinking": "", "signature": "sig", "index": 0}])
+        for text in turn.get("text", []):
+            yield AIMessageChunk(content=[{"type": "text", "text": text, "index": 1}])
+        for i, (name, args) in enumerate(turn.get("tools", [])):
+            yield AIMessageChunk(content=[{"type": "tool_use", "id": f"tu_{i}", "name": name, "input": {}, "index": 2 + i}],
+                                 tool_call_chunks=[{"name": name, "args": json.dumps(args, ensure_ascii=False),
+                                                    "id": f"tu_{i}", "index": 2 + i}])
+        yield AIMessageChunk(content=[], response_metadata={"stop_reason": turn.get("stop", "end_turn")})
 
 
-def collect(client, service, history, panel=None, reports=None, grounding="full", concepts=None):
+def tool_result(call, i=0):
+    """요청의 마지막 메시지에 든 i번째 도구 결과 블록."""
+    return [b for b in call["messages"][-1]["content"] if b["type"] == "tool_result"][i]
+
+
+def result_json(call, i=0):
+    content = tool_result(call, i)["content"]
+    if isinstance(content, list):
+        content = "".join(b["text"] for b in content if b["type"] == "text")
+    return json.loads(content)
+
+
+def collect(client, service, history, panel=None, reports=None, grounding="full", concepts=None, flow=False):
+    """루프가 내놓은 이벤트. 메시지 흐름(flow)은 끝에 한 번 붙는 요약이라 따로 볼 때만 남긴다."""
     async def go():
         return [e async for e in run_chat(client, service, history, panel, reports, grounding, concepts)]
-    return asyncio.run(go())
+    events = asyncio.run(go())
+    return events if flow else [e for e in events if e[0] != "flow"]
+
+
+def test_message_flow_lists_the_langchain_messages_in_order(service):
+    args = {"qkey": "q189_W2025", "attribute": "TENURE", "adapter": "exp1"}
+    client = FakeClient([
+        {"text": ["먼저 문항을 찾겠습니다."], "tools": [("search_questions", {"query": "월세 형편"})], "stop": "tool_use"},
+        {"tools": [("get_prediction", args), ("get_prediction", {**args, "qkey": "없는 문항"})], "stop": "tool_use"},
+        {"text": ["월세는 ", "낮게 봅니다."]},
+    ])
+    history = [{"role": "user", "content": "앞 질문"}, {"role": "assistant", "content": "앞 답변"},
+               {"role": "user", "content": "월세 사는 사람들은 형편을 어떻게 느낄까?"}]
+    events = collect(client, service, history, panel=args, flow=True)
+    assert [e for e, _ in events][-2:] == ["flow", "done"]
+    flow = dict(events)["flow"]["messages"]
+    assert [m["type"] for m in flow] == ["SystemMessage", "history", "HumanMessage", "AIMessage", "ToolMessage",
+                                         "AIMessage", "ToolMessage", "ToolMessage", "AIMessage"]
+    system, history_, human, first, found, second, ok, bad, final = flow
+    assert system["chars"] > 1000 and history_["count"] == 2
+    assert human["text"] == "월세 사는 사람들은 형편을 어떻게 느낄까?" and human["screen"] is True   # 화면 상태가 함께 갔다
+    assert first["turn"] == 1 and first["text"] == "먼저 문항을 찾겠습니다." and first["thinking"] is True
+    assert first["tool_calls"] == [{"id": "tu_0", "name": "search_questions", "args": {"query": "월세 형편"}}]
+    assert found["tool_call_id"] == "tu_0" and found["name"] == "search_questions" and found["status"] == "success"
+    assert [c["name"] for c in second["tool_calls"]] == ["get_prediction", "get_prediction"]
+    assert ok["status"] == "success" and bad["status"] == "error" and bad["name"] == "get_prediction"
+    assert final["turn"] == 3 and final["tool_calls"] == [] and final["stop_reason"] == "end_turn"
+    assert final["chars"] == len("월세는 낮게 봅니다.")
+
+
+def test_message_flow_hides_question_keys(service):
+    client = FakeClient([{"text": ["q189_W2025 문항을 봤습니다."]}])
+    flow = dict(collect(client, service, [{"role": "user", "content": "q189 보여 줘"}], flow=True))["flow"]["messages"]
+    assert all("q189" not in json.dumps(m, ensure_ascii=False) for m in flow if m["type"] != "AIMessage" or not m["tool_calls"])
 
 
 def test_prediction_goes_to_panel_and_brief_goes_to_model(service):
@@ -57,7 +115,7 @@ def test_prediction_goes_to_panel_and_brief_goes_to_model(service):
         {"text": ["자가 집단이 ", "가장 높습니다."]},
     ])
     events = collect(client, service, [{"role": "user", "content": "점유형태별로 보여 줘"}])
-    assert [e for e, _ in events] == ["status", "panel", "text", "text", "done"]
+    assert [e for e, _ in events] == ["step", "panel", "step", "text", "text", "done"]
 
     panel = dict(events)["panel"]
     assert panel["state"] == args
@@ -66,10 +124,10 @@ def test_prediction_goes_to_panel_and_brief_goes_to_model(service):
 
     # 두 번째 요청: 모델에는 요약이 도구 결과로 돌아가고, 사고 블록이 든 응답이 그대로 붙는다
     second = client.calls[1]["messages"]
-    assert second[-2]["role"] == "assistant" and second[-2]["content"][0].type == "thinking"
-    result = second[-1]["content"][0]
-    assert result["type"] == "tool_result" and result["tool_use_id"] == "tu_0"
-    assert json.loads(result["content"]) == service.prediction_brief(**args)
+    assert second[-2]["role"] == "assistant" and second[-2]["content"][0]["type"] == "thinking"
+    result = tool_result(client.calls[1])
+    assert result["tool_use_id"] == "tu_0"
+    assert result_json(client.calls[1]) == service.prediction_brief(**args)
 
 
 def test_request_uses_configured_model_and_auto_tool_choice(service, monkeypatch):
@@ -106,9 +164,8 @@ def test_bad_tool_input_is_returned_as_error_and_loop_continues(service):
         {"text": ["그 문항은 없습니다."]},
     ])
     events = collect(client, service, [{"role": "user", "content": "q999 보여 줘"}])
-    assert [e for e, _ in events] == ["status", "text", "done"]         # 패널은 바뀌지 않는다
-    result = client.calls[1]["messages"][-1]["content"][0]
-    assert result["is_error"] is True
+    assert [e for e, _ in events] == ["step", "step", "text", "done"]         # 패널은 바뀌지 않는다
+    assert tool_result(client.calls[1])["is_error"] is True
 
 
 def test_search_tool_returns_candidates_without_touching_panel(service):
@@ -118,7 +175,7 @@ def test_search_tool_returns_candidates_without_touching_panel(service):
     ])
     events = collect(client, service, [{"role": "user", "content": "버스 문항 찾아 줘"}])
     assert "panel" not in [e for e, _ in events]
-    result = json.loads(client.calls[1]["messages"][-1]["content"][0]["content"])
+    result = result_json(client.calls[1])
     assert result["결과"][0]["qkey"] == "q51_1_W2025"
 
 
@@ -205,8 +262,8 @@ def test_unexpected_tool_failure_does_not_break_the_stream(service, monkeypatch)
     args = {"qkey": "q189_W2025", "attribute": "TENURE", "adapter": "exp1"}
     client = FakeClient([{"tools": [("get_prediction", args)], "stop": "tool_use"}, {"text": ["지금은 가져올 수 없습니다."]}])
     events = collect(client, service, [{"role": "user", "content": "보여 줘"}])
-    assert [e for e, _ in events] == ["status", "text", "done"]
-    assert client.calls[1]["messages"][-1]["content"][0]["is_error"] is True
+    assert [e for e, _ in events] == ["step", "step", "text", "done"]
+    assert tool_result(client.calls[1])["is_error"] is True
 
 
 def test_truncated_text_answer_says_so(service):
@@ -276,7 +333,7 @@ def test_general_level_gets_only_the_question(service, report_index):
     assert [e for e, _ in events] == ["text", "done"]
     call = client.calls[0]
     assert "tools" not in call and "tool_choice" not in call
-    assert call["system"] == [{"type": "text", "text": chat.GENERAL_PROMPT}]
+    assert call["system"] == chat.GENERAL_PROMPT
     # 화면 상태(문항 문구, qkey)도, 문항 목록도 넘어가지 않는다
     assert call["messages"] == history
     assert "q189" not in json.dumps(call, ensure_ascii=False, default=str)
@@ -286,11 +343,11 @@ def test_data_level_has_predictions_but_no_documents(service, report_index):
     args = {**PANEL, "compare": "actual"}
     client = FakeClient([{"tools": [("get_prediction", args)], "stop": "tool_use"}, {"text": ["네."]}])
     events = collect(client, service, [{"role": "user", "content": "보여 줘"}], None, report_index, grounding="data")
-    assert [e for e, _ in events] == ["status", "panel", "text", "done"]          # context 이벤트가 없다
+    assert [e for e, _ in events] == ["step", "panel", "step", "text", "done"]          # context 이벤트가 없다
     first = client.calls[0]
     assert "search_reports" not in [t["name"] for t in first["tools"]]
     assert chat.REPORTS_WITHHELD in first["system"][0]["text"]
-    brief = json.loads(client.calls[1]["messages"][-1]["content"][0]["content"])
+    brief = result_json(client.calls[1])
     assert "참고_문서" not in brief
 
 
@@ -300,7 +357,7 @@ def test_full_level_attaches_documents(service, report_index):
     events = collect(client, service, [{"role": "user", "content": "보여 줘"}], None, report_index)
     assert "context" in [e for e, _ in events]
     assert "search_reports" in [t["name"] for t in client.calls[0]["tools"]]
-    assert "참고_문서" in json.loads(client.calls[1]["messages"][-1]["content"][0]["content"])
+    assert "참고_문서" in result_json(client.calls[1])
 
 
 def test_unknown_level_is_rejected_without_calling_the_api(service):
@@ -317,7 +374,7 @@ def _search_result(service, report_index, concept_index, grounding):
     collect(client, service, [{"role": "user", "content": "월세 사는 사람들 형편 어때?"}], None, report_index,
             grounding, concept_index)
     tool = next(t for t in client.calls[0]["tools"] if t["name"] == "search_questions")
-    return tool, json.loads(client.calls[1]["messages"][-1]["content"][0]["content"])
+    return tool, result_json(client.calls[1])
 
 
 def test_full_level_finds_questions_with_the_concept_dictionary(service, report_index, concept_index):
@@ -333,22 +390,150 @@ def test_data_level_finds_questions_by_words_only(service, report_index, concept
     assert all("개념" not in r for r in result["결과"])
 
 
-def test_understanding_shows_both_searches_for_the_users_own_words(service, report_index, concept_index):
-    q = "가구 부채 빚 대출"
-    client = FakeClient([{"tools": [("search_questions", {"query": "빚"})], "stop": "tool_use"},
-                         {"tools": [("search_questions", {"query": "대출"})], "stop": "tool_use"},
+def test_agent_steps_show_each_tool_call_its_input_and_result(service, report_index, concept_index):
+    """화면의 '에이전트 작업 과정': 대화 LLM이 고른 도구, 사람이 읽는 입력, 결과 요약이 차례대로 온다."""
+    q = "월세 사는 사람들 형편 어때?"
+    client = FakeClient([{"tools": [("search_questions", {"query": q})], "stop": "tool_use"},
+                         {"tools": [("get_prediction", {**PANEL, "compare": "actual"})], "stop": "tool_use"},
                          {"text": ["네."]}])
-    events = collect(client, service, [{"role": "user", "content": q}], None, report_index, "data", concept_index)
-    shown = [d for e, d in events if e == "understanding"]
-    assert len(shown) == 1                                   # 한 답변에 한 번
-    u = shown[0]
-    assert u["query"] == q                                   # 대화 모델의 검색어가 아니라 사용자의 질문 그대로
-    assert u["concepts_available"] and u["concepts"][0]["qkey"] == "q28_W2025" and u["concepts"][0]["concept"]
-    assert all(w["concept"] is None for w in u["words"])
+    events = collect(client, service, [{"role": "user", "content": q}], None, report_index, "full", concept_index)
+    steps = [d for e, d in events if e == "step"]
+    assert [(s["phase"], s.get("turn")) for s in steps] == [("start", 1), ("end", None), ("start", 2), ("end", None)]
+    search, found, predict, predicted = steps
+    assert search["label"] == "문항 검색(RAG)" and search["input"] == [["검색어", q]] and search["raw"] == {"query": q}
+    assert found["id"] == search["id"] and found["ok"] and isinstance(found["ms"], int)
+    assert "개념 사전" in found["summary"] and found["candidates"] and found["candidates"][0]["concept"]
+    assert predict["label"] == "응답 분포 예측"
+    assert ["속성", "점유형태"] in predict["input"] and ["어댑터", "전체 학습 어댑터"] in predict["input"]
+    assert "q189" not in str(predict["input"])                          # 문항 키가 아니라 문구로 보인다
+    assert predicted["ok"] and "점유형태별" in predicted["summary"]
+    assert [e for e, _ in events].index("panel") < [e for e, _ in events].index("done")
 
 
-def test_no_understanding_when_no_question_search(service):
-    args = {**PANEL, "compare": "actual"}
-    client = FakeClient([{"tools": [("get_prediction", args)], "stop": "tool_use"}, {"text": ["네."]}])
-    events = collect(client, service, [{"role": "user", "content": "연령별로 바꿔 줘"}])
-    assert "understanding" not in [e for e, _ in events]
+def test_agent_step_of_a_failed_tool_is_marked(service):
+    args = {"qkey": "q189_W2025", "attribute": "TENURE", "group_a": "자가", "group_b": "자가", "adapter": "exp1"}
+    client = FakeClient([{"tools": [("compare_groups", args)], "stop": "tool_use"}, {"text": ["네."]}])
+    events = collect(client, service, [{"role": "user", "content": "자가와 자가를 견줘 줘"}])
+    end = next(d for e, d in events if e == "step" and d["phase"] == "end")
+    assert end["ok"] is False and end["summary"].startswith("실패")
+
+
+def test_agent_step_summarises_the_compare_verdict(service):
+    args = {"qkey": "q189_W2025", "attribute": "TENURE", "group_a": "자가", "group_b": "월세 및 사글세", "adapter": "exp1"}
+    client = FakeClient([{"tools": [("compare_groups", args)], "stop": "tool_use"}, {"text": ["네."]}])
+    events = collect(client, service, [{"role": "user", "content": "자가와 월세가 다르나?"}])
+    end = next(d for e, d in events if e == "step" and d["phase"] == "end")
+    assert end["ok"] and "자가 vs 월세 및 사글세" in end["summary"] and "예측 오차" in end["summary"]
+
+
+# ---- 발표의 도구 표와 같은 도구 6개 -----------------------------------------------------
+def test_all_six_tools_of_the_talk_are_offered(service, report_index, concept_index):
+    """수치 산출(응답 분포 예측·신규 문항 예측·집단 비교·전체 집단 탐색) + 근거 검색(문항 검색·근거 문서 검색)"""
+    names = {t["name"] for t in tools(service, report_index, concept_index)}
+    expected = {"get_prediction", "compare_groups", "explore_groups", "search_questions", "search_reports"}
+    if service.can_predict_new():
+        expected.add("predict_new_question")
+    assert names == expected
+
+
+def test_compare_groups_returns_a_verdict_and_moves_the_panel(service):
+    args = {"qkey": "q189_W2025", "attribute": "TENURE", "group_a": "자가", "group_b": "월세 및 사글세", "adapter": "exp1"}
+    client = FakeClient([{"tools": [("compare_groups", args)], "stop": "tool_use"}, {"text": ["네."]}])
+    events = collect(client, service, [{"role": "user", "content": "자가랑 월세는 형편을 다르게 느껴?"}])
+    assert [e for e, _ in events] == ["step", "panel", "step", "text", "done"]
+    assert dict(events)["panel"]["state"] == {"qkey": "q189_W2025", "attribute": "TENURE", "adapter": "exp1"}
+    result = result_json(client.calls[1])
+    assert result == service.compare_groups(**args)
+    assert isinstance(result["오차를_넘음"], bool) and result["판정"]
+    # 지난 조사 값도 함께 준다 (없으면 대화 LLM이 '지난 조사 값을 못 찾았다'고 잘못 말한다)
+    assert all(set(g["지난_조사_평균"]) == {"2023년", "2024년"} for g in result["집단"])
+
+
+def test_compare_groups_rejects_a_group_of_another_attribute(service):
+    args = {"qkey": "q189_W2025", "attribute": "TENURE", "group_a": "자가", "group_b": "여", "adapter": "exp1"}
+    client = FakeClient([{"tools": [("compare_groups", args)], "stop": "tool_use"}, {"text": ["네."]}])
+    events = collect(client, service, [{"role": "user", "content": "자가랑 여성 비교"}])
+    assert "panel" not in [e for e, _ in events]
+    assert tool_result(client.calls[1])["is_error"] is True
+
+
+def test_explore_groups_ranks_all_33_groups(service):
+    args = {"qkey": "q189_W2025", "adapter": "exp1", "option": ""}
+    client = FakeClient([{"tools": [("explore_groups", args)], "stop": "tool_use"}, {"text": ["네."]}])
+    events = collect(client, service, [{"role": "user", "content": "형편이 가장 좋다고 느끼는 사람들은?"}])
+    result = result_json(client.calls[1])
+    assert result["집단_수"] == sum(len(g) for g in service.store.groups.values())
+    top, bottom = result["가장_높은_집단"], result["가장_낮은_집단"]
+    diff = lambda r: float(r["같은_속성_평균과의_차이"].rstrip("점%p"))
+    assert diff(top[0]) >= diff(top[-1]) >= diff(bottom[-1]) >= diff(bottom[0])
+    assert diff(top[0]) > 0 > diff(bottom[0])
+    assert top[0]["예측_평균"].count(".") == 1 and len(top[0]["예측_평균"].split(".")[1]) == 2   # 끝자리 0을 살린다
+    assert result["가장_높은_집단_판정"]["집단"] == top[0]["집단"] and "예측 오차" in result["가장_높은_집단_판정"]["판정"]
+    assert "_top_attribute" not in result
+    assert dict(events)["panel"]["state"]["attribute"] == next(
+        a for a, label in chat.config.ATTRIBUTE_LABELS.items() if label == top[0]["속성"])
+
+
+def test_explore_groups_does_not_let_one_attribute_fill_the_ranking(service):
+    """속성마다 예측 수준이 달라도, 같은 속성 안에서 벗어난 정도로 세우므로 모든 집단이 한 속성에서 나오지 않는다."""
+    for qkey in ("q189_W2025", "q127_6_W2025"):
+        result = service.explore_groups(qkey, "exp1")
+        for side in ("가장_높은_집단", "가장_낮은_집단"):
+            groups = result[side]
+            assert not {"남", "여"} <= {g["집단"] for g in groups}    # 한 속성의 모든 집단이 한쪽 끝을 채우지 않는다
+
+
+def test_explore_groups_needs_an_option_for_a_nominal_question(service):
+    nominal = next(q for q in service.store.target_questions if q.scale_type == "명목형")
+    client = FakeClient([{"tools": [("explore_groups", {"qkey": nominal.qkey, "adapter": "exp1", "option": ""})],
+                          "stop": "tool_use"}, {"text": ["어느 보기로 볼까요?"]}])
+    collect(client, service, [{"role": "user", "content": "..."}])
+    assert tool_result(client.calls[1])["is_error"] is True
+    result = service.explore_groups(nominal.qkey, "exp1", nominal.options[0])
+    assert result["기준"] == f"예측_'{nominal.options[0]}'_비율_퍼센트"
+
+
+import pytest
+
+
+@pytest.mark.parametrize("raw", ["{\"qkey\": ", "}{ not json"])
+def test_unreadable_tool_input_goes_back_as_an_error_and_the_loop_continues(service, raw):
+    from langchain_core.messages import AIMessageChunk
+
+    class Broken(FakeClient):
+        async def _stream(self, messages, tools, kwargs):
+            if self.calls:
+                async for c in super()._stream(messages, tools, kwargs):
+                    yield c
+                return
+            self.calls.append({"messages": []})
+            yield AIMessageChunk(content=[{"type": "tool_use", "id": "tu_x", "name": "get_prediction", "input": {}, "index": 0}],
+                                 tool_call_chunks=[{"name": "get_prediction", "args": raw, "id": "tu_x", "index": 0}])
+            yield AIMessageChunk(content=[], response_metadata={"stop_reason": "tool_use"})
+
+    client = Broken([{"text": ["다시 불러 보겠습니다."]}])
+    events = collect(client, service, [{"role": "user", "content": "보여 줘"}])
+    # 잘린 입력은 LangChain이 읽지 못한 호출로 두거나 빈 인자로 읽는다. 어느 쪽이든 오류로 돌아가고 대화는 이어진다
+    assert [e for e, _ in events][-2:] == ["text", "done"] and "panel" not in [e for e, _ in events]
+    assert tool_result(client.calls[1])["is_error"] is True
+
+
+def test_explore_groups_can_rank_a_binary_question_by_its_second_option(service):
+    binary = next(q for q in service.store.target_questions if q.scale_type == "이분형")
+    second = service.explore_groups(binary.qkey, "exp1", binary.options[1])
+    assert second["기준"] == f"예측_'{binary.options[1]}'_비율_퍼센트"
+    assert service.explore_groups(binary.qkey, "exp1", "")["기준"] == f"예측_'{binary.options[0]}'_비율_퍼센트"
+
+
+def test_chat_model_fails_fast_when_the_network_is_blocked():
+    model = _real_model()
+    timeout = model._async_client.timeout
+    assert timeout.connect == 5.0 and timeout.read == 60.0 and model._async_client.max_retries == 1
+
+
+def test_agent_step_names_sub_items_with_their_question(service):
+    """'버스'처럼 여러 문항에 같은 항목이 있으므로 질문 줄기를 앞에 붙여 구별한다."""
+    from suwon_chat.chat import _question_label
+    infra, satisfaction = _question_label(service, "q51_1_W2025"), _question_label(service, "q52_1_W2025")
+    assert infra != satisfaction and "버스" in infra and " — " in infra
+    assert _question_label(service, "q189_W2025").startswith("한국사회의")

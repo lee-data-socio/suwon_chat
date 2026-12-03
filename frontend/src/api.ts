@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatStatus, CompareKey, ContextItem, ContextResult, Grounding, Meta, PanelState, Prediction, QuestionSummary, Report, Scenario, SessionSummary, Understanding } from "./types";
+import type { ChatMessage, ChatStatus, CompareKey, ContextItem, ContextResult, Meta, PanelState, Prediction, QuestionSummary, Report, Scenario, SessionSummary, QuestionCandidate, StepDocument, FlowMessage } from "./types";
 
 async function get<T>(url: string): Promise<T> {
   const res = await fetch(url);
@@ -112,13 +112,28 @@ export async function fetchPrediction(s: PanelState): Promise<Prediction> {
 }
 
 export type ChatEvent =
-  | { type: "status"; tool: string; text: string }
   | { type: "text"; delta: string }
   | { type: "panel"; state: PanelState; compare: "actual" | CompareKey; prediction: Prediction }
   | { type: "context"; qkey: string | null; query: string; items: ContextItem[] }
   | { type: "saved"; saved_at: string; model: string }
-  | ({ type: "understanding" } & Understanding)
+  | {
+      type: "step";
+      id: string;
+      phase: "start" | "end";
+      turn?: number;
+      tool?: string;
+      label?: string;
+      note?: string;
+      input?: [string, string][];
+      raw?: Record<string, unknown>;
+      ok?: boolean;
+      summary?: string;
+      candidates?: QuestionCandidate[];
+      documents?: StepDocument[];
+      ms?: number;
+    }
   | { type: "new_prediction"; prediction: Prediction }
+  | { type: "flow"; messages: FlowMessage[] }
   | { type: "done"; stop_reason: string }
   | { type: "error"; code: string; message: string };
 
@@ -130,8 +145,6 @@ export async function streamChat(
   /** 추천 질문 버튼으로 보낸 경우 그 시나리오의 id. 대화 모델을 쓸 수 없을 때 서버가 저장된 답변을 찾는 데 쓴다 */
   scenarioId?: string,
   signal?: AbortSignal,
-  /** 근거 단계. 비우면 서버 기본값(full) */
-  grounding?: Grounding,
 ): Promise<void> {
   const res = await fetch("/api/chat", {
     method: "POST",
@@ -140,7 +153,6 @@ export async function streamChat(
       messages,
       panel,
       ...(scenarioId ? { scenario_id: scenarioId } : {}),
-      ...(grounding ? { grounding } : {}),
     }),
     signal,
   });

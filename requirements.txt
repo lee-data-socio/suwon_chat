@@ -11,8 +11,10 @@ pydantic==2.14.3
 # 자료 색인과 오차 계산
 numpy==2.5.4
 
-# 대화 LLM (Claude API)
+# 대화 LLM: LangChain 채팅 모델(ChatAnthropic) + LangChain 도구로 도구 호출을 한다
 anthropic==2.8.0
+langchain-core==1.8.5
+langchain-anthropic==1.7.13
 
 # 참고 문서 검색 (로컬 임베딩 모델 intfloat/multilingual-e5-small)
 # torch는 PC에 맞는 빌드를 쓴다. GPU가 없으면 CPU 빌드가 훨씬 가볍다:

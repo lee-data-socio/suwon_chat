@@ -16,7 +16,6 @@ import type {
   ChatMessage,
   ChatStatus,
   CompareKey,
-  CompareWith,
   ContextItem,
   Meta,
   MessagePart,
@@ -24,7 +23,6 @@ import type {
   QuestionSummary,
   Scenario,
   SessionSummary,
-  SideAnswer,
 } from "./types";
 import { useTheme } from "./lib/hooks";
 import { REFERENCE_ID, setAdapters, setLive } from "./lib/labels";
@@ -59,19 +57,6 @@ function fromUrl(): { panel: Partial<PanelState>; compare: CompareKey[] | null }
   return { panel, compare };
 }
 
-/** 답변 조각 끝에 글을 잇는다. 카드 뒤에 새로 시작하는 글은 앞의 빈 줄을 뗀다 */
-function appendText(parts: MessagePart[], delta: string): MessagePart[] {
-  const next = parts.slice();
-  const last = next[next.length - 1];
-  if (last?.kind === "text") next[next.length - 1] = { kind: "text", text: last.text + delta };
-  else {
-    const t = delta.replace(/^\s+/, "");
-    if (t) next.push({ kind: "text", text: t });
-  }
-  return next;
-}
-
-const COMPARE_STORE = "suwon-compare-with";
 const SIDE_STORE = "suwon-side-open";
 
 function newSessionId(): string {
@@ -90,15 +75,6 @@ function loadSideOpen(): boolean {
     /* 기본값을 쓴다 */
   }
   return window.innerWidth > 900;
-}
-
-function loadCompareWith(): CompareWith {
-  try {
-    const v = localStorage.getItem(COMPARE_STORE);
-    return v === "none" || v === "data" ? v : "off";
-  } catch {
-    return "off";
-  }
 }
 
 /** 대화에서 마지막으로 보여 준 장면. 다음 질문에서 "속성만 바꿔 줘" 같은 말을 풀 때 대화 모델에 알려 준다. */
@@ -120,16 +96,6 @@ export default function App() {
   const [bootError, setBootError] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  // 비교 보기: 같은 질문을 근거를 달리해(일반 AI / RAG 없음) 한 번 더 받아 평소 답변 옆에 띄운다
-  const [compareWith, setCompareWith] = useState<CompareWith>(loadCompareWith);
-  useEffect(() => {
-    try {
-      localStorage.setItem(COMPARE_STORE, compareWith);
-    } catch {
-      /* 저장하지 못해도 이번 화면에서는 그대로 쓴다 */
-    }
-  }, [compareWith]);
-
   // 대화 기록: 서버 메모리에만 있다. 지금 대화는 답변이 끝날 때마다 서버에 저장한다.
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -292,7 +258,6 @@ export default function App() {
         .filter((m) => m.content.trim())
         .map((m) => ({ role: m.role, content: m.content }));
       const current = shown ?? detailRef.current?.state ?? lastShown(messages);
-      const side = compareWith === "off" ? null : compareWith;
       setMessages((list) => [
         ...list,
         userMsg,
@@ -302,67 +267,12 @@ export default function App() {
           content: "",
           parts,
           pending: true,
-          ...(side ? { compareAnswer: { grounding: side, content: "", parts: [], pending: true } } : {}),
+          steps: [],
         },
       ]);
       setBusy(true);
 
-      // 옆 칸: 자기만의 대화 이력으로 따로 받는다. 평소 답변(실제 수치)이 넘어가면 비교가 흐려진다.
-      const patchSide = (fn: (s: SideAnswer) => SideAnswer) =>
-        patchMessage(answerId, (m) => (m.compareAnswer ? { ...m, compareAnswer: fn(m.compareAnswer) } : m));
-      const runSide = async () => {
-        if (!side) return;
-        type Turn = { role: "user" | "assistant"; content: string };
-        const sideHistory = [...messages, userMsg].flatMap((m): Turn[] =>
-          m.role === "user"
-            ? [{ role: "user", content: m.content }]
-            : m.compareAnswer?.content.trim()
-              ? [{ role: "assistant", content: m.compareAnswer.content }]
-              : [],
-        );
-        let ended = false;
-        try {
-          await streamChat(
-            sideHistory,
-            current,
-            (e) => {
-              switch (e.type) {
-                case "status":
-                  patchSide((s) => ({ ...s, status: e.text }));
-                  break;
-                case "text":
-                  patchSide((s) => ({ ...s, parts: appendText(s.parts, e.delta), status: undefined, content: s.content + e.delta }));
-                  break;
-                case "panel": {
-                  storePrediction(e.state, e.prediction);
-                  const card: MessagePart = { kind: "card", state: e.state, compare: e.compare === "actual" ? null : e.compare };
-                  patchSide((s) => ({ ...s, parts: [...s.parts, card], status: undefined }));
-                  break;
-                }
-                case "new_prediction":
-                  patchSide((s) => ({ ...s, parts: [...s.parts, { kind: "experimental", prediction: e.prediction }], status: undefined }));
-                  break;
-                case "done":
-                  ended = true;
-                  break;
-                case "error":
-                  ended = true;
-                  patchSide((s) => ({ ...s, notice: e.message }));
-                  break;
-              }
-            },
-            undefined,
-            undefined,
-            side,
-          );
-          if (!ended) patchSide((s) => ({ ...s, notice: "답변이 중간에 끊겼습니다." }));
-        } catch {
-          patchSide((s) => ({ ...s, notice: "서버와 연결이 끊겼습니다." }));
-        } finally {
-          patchSide((s) => ({ ...s, pending: false, status: undefined }));
-        }
-      };
-      const sideDone = runSide();
+      const startedAt = performance.now();
       let finished = false; // done이나 error를 받았는가
       let gotContext = false;
       try {
@@ -371,9 +281,6 @@ export default function App() {
           current,
           (e) => {
           switch (e.type) {
-            case "status":
-              patchMessage(answerId, (m) => ({ ...m, status: e.text }));
-              break;
             case "text":
               patchMessage(answerId, (m) => {
                 const next = m.parts.slice();
@@ -384,7 +291,7 @@ export default function App() {
                   const t = e.delta.replace(/^\s+/, "");
                   if (t) next.push({ kind: "text", text: t });
                 }
-                return { ...m, parts: next, status: undefined, content: m.content + e.delta };
+                return { ...m, parts: next, content: m.content + e.delta };
               });
               break;
             case "panel": {
@@ -396,7 +303,7 @@ export default function App() {
                 const card: MessagePart = { kind: "card", state: e.state, compare: cmp };
                 if (at >= 0) next[at] = card; // 추천 질문이 먼저 놓은 카드와 같은 장면이면 새로 놓지 않는다
                 else next.push(card);
-                return { ...m, parts: next, status: undefined };
+                return { ...m, parts: next };
               });
               if (detailRef.current) openDetail(e.state, cmp);
               break;
@@ -406,7 +313,6 @@ export default function App() {
               patchMessage(answerId, (m) => ({
                 ...m,
                 parts: [...m.parts, { kind: "experimental", prediction: e.prediction }],
-                status: undefined,
               }));
               break;
             case "context":
@@ -418,21 +324,62 @@ export default function App() {
                 return { ...m, context: [...have, ...e.items.filter((it) => !seen.has(`${it.doc_id}:${it.page}`))] };
               });
               break;
-            case "understanding": {
-              const { type: _t, ...u } = e;
-              patchMessage(answerId, (m) => ({ ...m, understanding: u }));
+            case "step":
+              patchMessage(answerId, (m) => {
+                const steps = m.steps ?? [];
+                if (e.phase === "start") {
+                  // 도구를 부르기 직전에 쓴 글("먼저 문항을 찾겠습니다")은 답변이 아니라 작업 과정의 일부다
+                  const last = m.parts.at(-1);
+                  const parts = last?.kind === "text" ? m.parts.slice(0, -1) : m.parts;
+                  const note = (e.note ?? (last?.kind === "text" ? last.text : "")).trim() || undefined;
+                  return {
+                    ...m,
+                    parts,
+                    steps: [
+                      ...steps,
+                      {
+                        id: e.id,
+                        turn: e.turn ?? 1,
+                        tool: e.tool ?? "",
+                        label: e.label ?? e.tool ?? "도구",
+                        note,
+                        input: e.input ?? [],
+                        raw: e.raw ?? {},
+                        state: "running",
+                      },
+                    ],
+                  };
+                }
+                return {
+                  ...m,
+                  steps: steps.map((s) =>
+                    s.id === e.id
+                      ? {
+                          ...s,
+                          state: e.ok ? "done" : "error",
+                          summary: e.summary,
+                          candidates: e.candidates,
+                          documents: e.documents,
+                          ms: e.ms,
+                        }
+                      : s,
+                  ),
+                };
+              });
               break;
-            }
+            case "flow":
+              patchMessage(answerId, (m) => ({ ...m, flow: e.messages }));
+              break;
             case "saved":
               patchMessage(answerId, (m) => ({ ...m, saved: { saved_at: e.saved_at, model: e.model } }));
               break;
             case "done":
               finished = true;
-              patchMessage(answerId, (m) => ({ ...m, pending: false, status: undefined }));
+              patchMessage(answerId, (m) => ({ ...m, pending: false }));
               break;
             case "error":
               finished = true;
-              patchMessage(answerId, (m) => ({ ...m, pending: false, status: undefined, notice: e.message }));
+              patchMessage(answerId, (m) => ({ ...m, pending: false, notice: e.message }));
               if (e.code === "no_api_key") setChatStatus((s) => (s ? { ...s, available: false } : s));
               // 설명은 못 받았어도 결과 카드는 이미 놓여 있다. 참고 문서는 화면이 직접 채운다.
               if (shown && !gotContext)
@@ -452,12 +399,20 @@ export default function App() {
             : "서버와 연결이 끊겼습니다. 잠시 뒤 다시 물어 주세요.",
         }));
       } finally {
-        patchMessage(answerId, (m) => ({ ...m, pending: false, status: undefined }));
-        await sideDone;
+        const elapsedMs = Math.round(performance.now() - startedAt);
+        patchMessage(answerId, (m) => ({
+          ...m,
+          pending: false,
+          elapsedMs,
+          // 연결이 끊겨 끝을 받지 못한 단계를 '실행 중'으로 남겨 두지 않는다
+          steps: m.steps?.map((s) =>
+            s.state === "running" ? { ...s, state: "error", summary: "연결이 끊겨 결과를 받지 못함" } : s,
+          ),
+        }));
         setBusy(false);
       }
     },
-    [busy, chatStatus, compareWith, messages, openDetail, sessionId],
+    [busy, chatStatus, messages, openDetail, sessionId],
   );
 
   if (bootError)
@@ -494,8 +449,6 @@ export default function App() {
           canPredictNew={meta?.can_predict_new === true}
           onToggleTheme={toggleTheme}
           onSend={send}
-          compareWith={compareWith}
-          onCompareWith={setCompareWith}
           onDetail={openDetail}
           onOpenReport={(item, pages) => setReport({ item, pages })}
         />

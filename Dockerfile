@@ -23,7 +23,7 @@ WORKDIR /app
 
 # torch는 CPU판을 깐다 (CUDA판보다 훨씬 작다). 나머지는 requirements.txt와 같은 판
 RUN pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu \
- && pip install fastapi==0.162.4 uvicorn==0.54.0 pydantic==2.14.3 numpy==2.5.4 anthropic==2.8.0 transformers==5.22.2
+ && pip install fastapi==0.162.4 uvicorn==0.54.0 pydantic==2.14.3 numpy==2.5.4 anthropic==2.8.0 langchain-core==1.8.5 langchain-anthropic==1.7.13 transformers==5.22.2
 
 # 문항·참고 문서 검색에 쓰는 임베딩 모델을 이미지에 넣는다. 색인(data/*_vectors.npy)을 만든 판과 같은 판이다.
 # 서버는 이것을 오프라인으로 읽기만 한다 (reports.LocalEmbedder는 local_files_only)

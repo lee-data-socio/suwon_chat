@@ -108,7 +108,7 @@ def test_prediction_is_followed_by_context_for_that_question(service, report_ind
     args = {"qkey": "q51_1_W2025", "attribute": "TENURE", "adapter": "exp1", "compare": "actual"}
     client = FakeClient([{"tools": [("get_prediction", args)], "stop": "tool_use"}, {"text": ["답."]}])
     events = collect(client, service, [{"role": "user", "content": "버스"}], reports=report_index)
-    assert [e for e, _ in events] == ["status", "panel", "context", "text", "done"]
+    assert [e for e, _ in events] == ["step", "panel", "context", "step", "text", "done"]
     ctx = dict(events)["context"]
     assert ctx["qkey"] == "q51_1_W2025" and ctx["items"][0]["doc_id"] == "R01"
     # 대화 모델도 그 문서를 통째로 받아 수치의 해석에 인용한다
@@ -138,8 +138,8 @@ def test_search_reports_tool_returns_passages_and_shows_them(service, report_ind
     client = FakeClient([{"tools": [("search_reports", {"query": "주관적 계층 인식"})], "stop": "tool_use"},
                          {"text": ["관련 문서가 있습니다."]}])
     events = collect(client, service, [{"role": "user", "content": "관련 보고서 있어?"}], reports=report_index)
-    assert [e for e, _ in events] == ["status", "context", "text", "done"]
-    assert dict(events)["status"]["text"] == "참고 문서를 찾는 중"
+    assert [e for e, _ in events] == ["step", "context", "step", "text", "done"]
+    assert next(d for e, d in events if e == "step")["label"] == "근거 문서 검색(RAG)"
     result = json.loads(client.calls[1]["messages"][-1]["content"][0]["content"])
     first = result["결과"][0]
     assert first["문서_제목"] == "[시연용 가상 문서] 주관적 계층 인식" and first["쪽"] == 1 and first["가상_문서"] is True
@@ -171,3 +171,15 @@ def test_context_and_report_endpoints(service, report_index):
         doc = c.get("/api/reports/R01").json()
         assert [p["page"] for p in doc["pages"]] == [1, 2] and doc["synthetic"] is True
         assert c.get("/api/reports/R99").status_code == 404
+
+
+def test_agent_step_shows_the_documents_found_inside_the_prediction_tool(service, report_index):
+    """예측 도구가 안에서 근거 문서 검색(RAG)으로 찾은 대목도 작업 과정에 보인다."""
+    args = {"qkey": "q189_W2025", "attribute": "TENURE", "adapter": "exp1", "compare": "actual"}
+    client = FakeClient([{"tools": [("get_prediction", args)], "stop": "tool_use"}, {"text": ["네."]}])
+    events = collect(client, service, [{"role": "user", "content": "형편"}], None, report_index)
+    end = next(d for e, d in events if e == "step" and d["phase"] == "end")
+    context = next(d for e, d in events if e == "context")
+    assert len(end["documents"]) == len(context["items"]) > 0
+    assert all("[시연용" not in d["title"] and d["page"] >= 1 for d in end["documents"])
+    assert "근거 문서 검색(RAG)" in end["summary"]

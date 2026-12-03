@@ -1,7 +1,7 @@
 [
   {
     "id": "S1",
-    "title": "담당자처럼 묻기 · 형편",
+    "title": "평소 말로 묻기 · 형편",
     "prompt": "월세 사는 사람들은 자기 형편을 어떻게 느낄까?",
     "panel": {
       "qkey": "q189_W2025",
@@ -11,9 +11,31 @@
     }
   },
   {
-    "id": "S2",
-    "title": "담당자처럼 묻기 · 시청 신뢰",
-    "prompt": "시민들이 시청을 얼마나 믿을까? 나이대별로 보고 싶어.",
+    "id": "C1",
+    "title": "두 집단 견주기",
+    "prompt": "월세 사는 사람은 자가에 사는 사람보다 주거 지원이 부족하다고 느낄까?",
+    "panel": {
+      "qkey": "q132_2_W2025",
+      "attribute": "TENURE",
+      "adapter": "exp1",
+      "compare": "actual"
+    }
+  },
+  {
+    "id": "E1",
+    "title": "가장 높은 집단 찾기",
+    "prompt": "자기 경제·사회적 위치를 가장 높게 보는 사람들은 누구야?",
+    "panel": {
+      "qkey": "q189_W2025",
+      "attribute": "RESIDENCE_YEARS",
+      "adapter": "exp1",
+      "compare": "actual"
+    }
+  },
+  {
+    "id": "M1",
+    "title": "도구 이어 쓰기 · 시청 신뢰",
+    "prompt": "나이대별로 시청을 얼마나 믿는지 보여 주고, 가장 믿는 나이대와 가장 덜 믿는 나이대가 정말 차이 나는지도 판정해 줘.",
     "panel": {
       "qkey": "q127_6_W2025",
       "attribute": "AGE",
@@ -22,42 +44,15 @@
     }
   },
   {
-    "id": "S3",
-    "title": "이 예측을 믿어도 될까",
-    "prompt": "일자리 지원이 충분하다고 느낄지 점유형태별로 예측해 줘. 이 예측은 얼마나 믿을 수 있어?",
-    "panel": {
-      "qkey": "q132_1_W2025",
-      "attribute": "TENURE",
-      "adapter": "exp1",
-      "compare": "last_year"
-    }
-  },
-  {
-    "id": "S4",
-    "title": "조사에서 빠진 집단",
-    "prompt": "20년 이상 산 분들의 응답이 하나도 없다면, 이분들의 수원시민 자부심도 예측할 수 있을까?",
-    "panel": {
-      "qkey": "q138_W2025",
-      "attribute": "RESIDENCE_YEARS",
-      "adapter": "exp2",
-      "compare": "reference"
-    }
-  },
-  {
-    "id": "S5",
-    "title": "처음 묻는 문항",
-    "prompt": "버스 인프라가 잘 갖춰져 있다고 느끼는지를 처음 조사한다고 치면, 점유형태별로 어떻게 답할까? 이 문항을 학습에서 뺀 AI로 보여 줘.",
-    "panel": {
-      "qkey": "q51_1_W2025",
-      "attribute": "TENURE",
-      "adapter": "exp3",
-      "compare": "reference"
-    }
+    "id": "N1",
+    "title": "새 문항 미리 보기",
+    "prompt": "새 문항으로 '수원시 공공자전거를 이용해 본 적이 있습니까?'를 넣으려고 해. 보기는 '있다', '없다'야. 연령별로 어떻게 답할까?",
+    "panel": null
   },
   {
     "id": "S6",
     "title": "할 수 없는 것",
-    "prompt": "30대 여성은 어떻게 답할 것 같아?",
+    "prompt": "30대 여성은 자기 형편을 어떻게 느낄까?",
     "panel": null
   }
 ]

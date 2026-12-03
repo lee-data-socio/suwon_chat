@@ -223,7 +223,7 @@ def test_new_question_tool_sends_an_experimental_card(live_service):
             "attribute": "SEX", "adapter": "exp1"}
     client = FakeClient([{"tools": [("predict_new_question", args)], "stop": "tool_use"}, {"text": ["실험적 예측입니다."]}])
     events = collect(client, live_service, [{"role": "user", "content": "새 문항을 넣으면?"}])
-    assert [e for e, _ in events] == ["status", "new_prediction", "text", "done"]
+    assert [e for e, _ in events] == ["step", "new_prediction", "step", "text", "done"]
     assert dict(events)["new_prediction"]["prediction"]["experimental"] is True
     import json
     brief = json.loads(client.calls[1]["messages"][-1]["content"][0]["content"])

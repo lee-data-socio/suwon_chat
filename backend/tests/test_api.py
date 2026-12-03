@@ -117,9 +117,22 @@ def test_meta_names_the_reference_adapter(client):
 
 
 # ---- 저장된 답변 ----------------------------------------------------------------
-SAVED = {"S1": {"text": "저장해 둔 답변입니다. 자가 집단의 예측이 실측과 가깝습니다.", "saved_at": "2026-11-15", "model": "claude-haiku-5-5",
+SAVED = {"P2": {"text": "두 장면", "saved_at": "2026-12-03", "model": "claude-haiku-5-5",
+                "panels": [{"qkey": "q189_W2025", "attribute": "TENURE", "adapter": "exp1", "compare": "actual"},
+                           {"qkey": "q189_W2025", "attribute": "AGE", "adapter": "exp1", "compare": None}],
+                "new_questions": [{"question": "공공자전거를 이용해 본 적이 있습니까?", "options": ["있다", "없다"],
+                                   "ordered": False, "attribute": "AGE", "adapter": "exp1"}]},
+         "S1": {"text": "저장해 둔 답변입니다. 자가 집단의 예측이 실측과 가깝습니다.", "saved_at": "2026-11-15", "model": "claude-haiku-5-5",
                 "panel": {"qkey": "q189_W2025", "attribute": "TENURE", "adapter": "exp1", "compare": "actual"}},
-         "S6": {"text": "교차 집단은 예측하지 못합니다.", "saved_at": "2026-11-15", "model": "claude-haiku-5-5", "panel": None}}
+         "S6": {"text": "교차 집단은 예측하지 못합니다.", "saved_at": "2026-11-15", "model": "claude-haiku-5-5", "panel": None},
+         "M1": {"text": "도구를 이어 썼습니다.", "saved_at": "2026-12-03", "model": "claude-haiku-5-5", "panel": None,
+                "steps": [{"id": "t1", "phase": "start", "turn": 1, "tool": "search_questions", "label": "문항 검색(RAG)",
+                           "input": [["검색어", "시청 신뢰"]], "raw": {"query": "시청 신뢰"}},
+                          {"id": "t1", "phase": "end", "ok": True, "summary": "문항 후보 5개", "ms": 20}],
+                "flow": [{"type": "HumanMessage", "text": "시청 신뢰", "screen": False},
+                         {"type": "AIMessage", "turn": 1, "text": "", "chars": 0, "thinking": False,
+                          "tool_calls": [{"id": "t1", "name": "search_questions", "args": {"query": "시청 신뢰"}}],
+                          "stop_reason": "tool_use"}]}}
 
 
 def _events(text):
@@ -156,6 +169,25 @@ def test_saved_answer_without_panel_is_text_only(client, saved_answers):
     assert [e for e, _ in _events(client.post("/api/chat", json=body).text)][:2] == ["saved", "text"]
 
 
+def test_saved_answer_replays_every_panel_and_skips_new_questions_it_cannot_predict(client, saved_answers):
+    body = {"messages": [{"role": "user", "content": "두 장면"}], "scenario_id": "P2"}
+    events = _events(client.post("/api/chat", json=body).text)
+    panels = [d["state"]["attribute"] for e, d in events if e == "panel"]
+    assert panels == ["TENURE", "AGE"]
+    assert [e for e, _ in events].count("context") == 1          # 같은 문항의 참고 문서는 한 번만
+    assert "new_prediction" not in [e for e, _ in events]        # 사전 계산 방식은 새 문항을 예측하지 못한다. 글만 낸다
+    assert [e for e, _ in events][-1] == "done"
+
+
+def test_saved_answer_replays_the_saved_agent_steps(client, saved_answers):
+    body = {"messages": [{"role": "user", "content": "시청 신뢰"}], "scenario_id": "M1"}
+    events = _events(client.post("/api/chat", json=body).text)
+    assert [e for e, _ in events][:3] == ["saved", "step", "step"]
+    assert [d for e, d in events if e == "step"] == SAVED["M1"]["steps"]
+    assert [e for e, _ in events][-2:] == ["flow", "done"]
+    assert dict(events)["flow"] == {"messages": SAVED["M1"]["flow"]}
+
+
 def test_no_fallback_for_free_questions_or_unknown_scenarios(client, saved_answers):
     for extra in ({}, {"scenario_id": "S99"}):
         events = _events(client.post("/api/chat", json={"messages": [{"role": "user", "content": "질문"}], **extra}).text)
@@ -177,6 +209,14 @@ def test_saved_answer_replaces_a_failed_connection_but_not_a_half_written_answer
     monkeypatch.setattr(api, "run_chat", cut_midway)
     names = [e for e, _ in _events(client.post("/api/chat", json=body).text)]
     assert names == ["text", "error"]            # 이미 쓴 글 뒤에 저장된 답변을 이어 붙이지 않는다
+
+    async def cut_after_a_step(client, service, history, panel, reports=None, grounding="full", concepts=None):
+        yield "step", {"id": "t1", "phase": "start", "turn": 1, "tool": "search_questions", "label": "문항 검색", "input": []}
+        yield "step", {"id": "t1", "phase": "end", "ok": True, "summary": "후보", "ms": 5}
+        yield "error", {"code": "api_error", "message": "막힘"}
+    monkeypatch.setattr(api, "run_chat", cut_after_a_step)
+    names = [e for e, _ in _events(client.post("/api/chat", json=body).text)]
+    assert names == ["step", "step", "error"]    # 작업 과정이 나간 뒤에도 저장된 작업 과정을 겹쳐 내보내지 않는다
 
     async def refused(client, service, history, panel, reports=None, grounding="full", concepts=None):
         yield "error", {"code": "refusal", "message": "답하지 못함"}

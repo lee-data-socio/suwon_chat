@@ -12,9 +12,9 @@
     GET  /api/reports      참고 문서 목록,  GET /api/reports/{doc_id}  문서 한 편의 쪽별 전문
     GET  /api/chat/status  대화 LLM을 쓸 수 있는지
     POST /api/chat         대화. 응답은 SSE(text/event-stream)이고 이벤트는
-                           status {tool,text} · text {delta} · panel {state,compare,prediction} · new_prediction {prediction} · context {qkey,query,items} · done {stop_reason} · error {code,message}
+                           text {delta} · panel {state,compare,prediction} · new_prediction {prediction} · context {qkey,query,items} · done {stop_reason} · error {code,message}
                            · saved {saved_at,model} (대화 모델 대신 저장된 답변을 내보낼 때 맨 앞에 온다)
-                           · understanding {query,words,concepts,concepts_available} (문항을 찾을 때 한 번. 두 검색 방식의 후보)
+                           · step {id,phase:start,turn,tool,label,input,raw} / {id,phase:end,ok,summary,candidates?,documents?,ms} (에이전트 작업 과정: 도구 호출 하나의 시작과 끝)
                            요청의 grounding(none|data|full, 기본 full)으로 대화 모델에 주는 근거를 고른다 (chat.GROUNDING)
     GET  /api/sessions     대화 기록 목록,  GET·PUT·DELETE /api/sessions/{id}  대화 하나
                            서버 메모리에만 둔다. 서버를 끄면 사라진다 (suwon_chat.sessions)
@@ -40,7 +40,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import config
-from .chat import chat_status, run_chat
+from .chat import chat_model, chat_status, run_chat
 from .concepts import QuestionIndex
 from .predict import LookupBackend
 from . import saved
@@ -283,7 +283,7 @@ class ChatRequest(BaseModel):
     panel: PanelState | None = None
     # 추천 질문 버튼으로 보낸 질문이면 그 id. 대화 모델을 쓸 수 없을 때 저장된 답변으로 넘어가는 데 쓴다.
     scenario_id: str | None = Field(default=None, max_length=40)
-    # 근거 단계 (chat.GROUNDING). 화면의 비교 보기가 같은 질문을 근거를 달리해 한 번 더 보낼 때 쓴다.
+    # 근거 단계 (chat.GROUNDING). 화면은 늘 full로 보낸다. none·data는 API로 직접 견줘 볼 때만 쓴다.
     grounding: Literal["none", "data", "full"] = "full"
 
 
@@ -303,6 +303,17 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+_llm = None
+
+
+def llm():
+    """대화 LLM (LangChain 채팅 모델). 한 번 만들어 모든 요청이 같이 쓴다."""
+    global _llm
+    if _llm is None:
+        _llm = chat_model()
+    return _llm
+
+
 @app.post("/api/chat")
 async def chat(req: ChatRequest, request: Request):
     if req.messages[-1].role != "user" or not req.messages[-1].content.strip():
@@ -319,30 +330,26 @@ async def chat(req: ChatRequest, request: Request):
         if not chat_limit.allow(client_ip(request)):
             yield "error", {"code": "rate_limited", "message": "질문이 잠시 몰렸습니다. 1분쯤 뒤에 다시 물어 주세요."}
             return
-        import anthropic
-        # 발표 중에 오래 매달리지 않게 한다. 연결 5초, 응답 60초, 재시도 1번.
-        client = anthropic.AsyncAnthropic(timeout=anthropic.Timeout(60.0, connect=5.0), max_retries=1)
         try:
-            async for item in run_chat(client, svc(), [m.model_dump() for m in req.messages], panel, reports(),
+            async for item in run_chat(llm(), svc(), [m.model_dump() for m in req.messages], panel, reports(),
                                        grounding=req.grounding, concepts=concepts()):
                 yield item
         except Exception:
             # 어떤 실패든 화면이 기다리기만 하지 않도록 error 이벤트로 끝낸다
             log.exception("대화 처리 실패")
             yield "error", {"code": "server_error", "message": "답변을 만드는 중 문제가 생겼습니다. 다시 물어 주세요."}
-        finally:
-            await client.close()
 
     async def stream():
         wrote = False
         async for event, data in live():
-            # 글을 한 자도 쓰기 전에 대화 모델이 막혔고 저장된 답변이 있으면 그것으로 넘어간다
+            # 화면에 아무것도(글, 작업 과정, 차트) 내보내기 전에 대화 모델이 막혔고 저장된 답변이 있으면 그것으로 넘어간다.
+            # 이미 작업 과정이 나간 뒤라면 저장된 작업 과정을 이어 붙이지 않는다. 두 번 한 것처럼 보인다
             if event == "error" and not wrote and answer and data.get("code") in saved.FALLBACK_CODES:
                 log.warning("대화 모델을 쓸 수 없어 저장된 답변을 내보낸다 (%s, %s)", req.scenario_id, data.get("code"))
                 async for item in saved.replay(answer, svc(), reports()):
                     yield _sse(*item)
                 return
-            wrote = wrote or event == "text"
+            wrote = wrote or event in ("text", "step", "panel", "context", "new_prediction")
             yield _sse(event, data)
 
     return StreamingResponse(stream(), media_type="text/event-stream",

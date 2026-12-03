@@ -54,20 +54,21 @@ python -m uvicorn suwon_chat.api:app --port 8000
 
 ## 써 보기
 
-처음 화면의 추천 질문을 차례로 눌러 보면 실험의 줄거리를 따라갈 수 있다.
+처음 화면의 추천 질문을 차례로 눌러 보면 대화 LLM이 도구(예측 LLM, RAG 검색, 집단 비교·탐색)를 어떻게 골라 쓰는지 따라갈 수 있다.
 
-| 추천 질문 | 보여 주는 것 |
+| 추천 질문 | 보여 주는 것 (에이전트 작업 과정) |
 |---|---|
-| 담당자처럼 묻기 · 형편 | 조사표 문구 없이 물어도 맞는 문항(경제·사회적 위치)을 찾고, 아직 안 한 조사를 예측하고, 지난 조사와 문서로 풀이하나 |
-| 담당자처럼 묻기 · 시청 신뢰 | 단어 검색은 엉뚱한 문항(버스)을, 개념 사전은 공공기관 신뢰 문항을 찾는다. '질문 이해' 칸에서 차이가 보인다 |
-| 이 예측을 믿어도 될까 | 2025년 조사를 가려 두고 맞혀 본 검증 결과. 작년 결과를 그대로 쓰는 것보다 나았나 |
-| 조사에서 빠진 집단 | 한 집단(20년 이상 거주자)의 응답 없이 학습해도 그 집단을 예측하나 |
-| 처음 묻는 문항 | 한 번도 학습하지 않은 문항(버스 인프라)을 처음 조사한다고 치고 예측하나 |
-| 할 수 없는 것 | "30대 여성"처럼 할 수 없는 질문에 어떻게 답하나 |
+| 평소 말로 묻기 · 형편 | 문항 검색(RAG)이 "형편"을 경제·사회적 위치 문항으로 찾고 → 응답 분포 예측(예측 LLM) → 예측 도구가 찾은 보고서 대목(RAG)으로 풀이한다 |
+| 두 집단 견주기 | 집단 비교: 주거 지원이 충분하다고 느끼는 정도를 자가와 월세가 다르게 답할지, 예측 차이가 이 문항의 예측 오차를 넘는지 판정한다 |
+| 가장 높은 집단 찾기 | 전체 집단 탐색: 33개 집단을 모두 예측해 가장 높은·낮은 집단을 찾는다 |
+| 도구 이어 쓰기 · 시청 신뢰 | 문항 검색 → 응답 분포 예측(연령별) → 집단 비교(가장 높은·낮은 나이대). 앞 도구의 결과를 보고 다음 도구를 고른다 |
+| 새 문항 미리 보기 | 신규 문항 예측: 조사표에 없는 문항을 문구와 보기만으로 예측한다(실측이 없는 실험적 예측. 실시간 방식에서만) |
+| 할 수 없는 것 | "30대 여성"처럼 학습하지 않은 교차 집단은 할 수 없다고 밝히고, 연령·성별을 따로 예측해 대신 보여 준다 |
 
 이 시연은 2025년 조사를 **아직 하지 않았다고 놓는다**. 답변과 결과 카드는 예측과 지난 조사(2024년)만 보여 주고, 2025년 조사 결과는 카드의 **검증 보기**와 상세 패널에서만 "검증용"으로 보인다. 답변도 예측을 얼마나 믿을 수 있는지 물을 때만 검증 결과를 말한다.
 
-'비교해서 보기'를 "일반 AI와"로 켜고 앞의 두 질문을 누르면, 같은 질문에 일반 AI가 어떻게 답하는지 옆 칸에 함께 나온다.
+답변 위의 **에이전트 작업 과정** 칸은 대화 LLM이 질문을 읽고 어떤 도구를 어떤 입력으로 불렀는지, 도구가 무엇을 돌려주었는지, 몇 초 걸렸는지를 판단 차례별로 남긴다(① 도구 호출 → ② 실행 → ③ 결과 반환 → 답변 작성). 단계마다 "대화 LLM이 보낸 호출 그대로"를 펼치면 실제 도구 호출(JSON)이 보인다.
+칸 아래의 **메시지 흐름 보기 (Mermaid)** 를 누르면 대화 LLM과 실제로 주고받은 LangChain 메시지(SystemMessage → HumanMessage → AIMessage의 tool_calls → ToolMessage → … → 최종 AIMessage)가 Mermaid 순서도로 열린다. 서버가 답을 끝낼 때 `flow` 이벤트로 보낸 목록(`chat.message_flow`)을 그린 것이고, 'Mermaid 코드' 탭에서 글을 복사할 수 있다. `flow`가 없는 예전 대화는 작업 과정 기록으로 다시 그리고 그렇다고 표시한다.
 
 직접 물어도 된다.
 
@@ -110,6 +111,19 @@ scripts/deploy_cloudrun.sh 프로젝트ID
 - 서버는 하나만 둔다(대화 기록이 서버 메모리에 있다). 서버가 꺼졌다 켜지면 대화 기록은 지워진다.
 - 새 프로젝트에서 처음 올릴 때 "default service account is missing required IAM permissions"로 실패하면, 빌드에 쓰는 기본 서비스 계정에 권한을 준다: `gcloud projects add-iam-policy-binding 프로젝트ID --member=serviceAccount:프로젝트번호-compute@developer.gserviceaccount.com --role=roles/run.builder`
 - 요금은 콘솔의 **결제 → 예산 및 알림**에서 예산을 걸어 지켜본다.
+
+### GPU VM (실시간 예측)
+
+예측 LLM을 실제로 돌리는 GPU VM(`suwon-demo`, L4)에는 고친 코드를 이렇게 올린다. 화면을 빌드하고 백엔드 코드와 화면만 보낸 뒤 서버를 다시 띄운다(1분 안팎).
+
+```bash
+scripts/deploy_vm.sh
+# 브라우저로 보기: 터널을 열어 둔 채 http://localhost:8000
+gcloud compute ssh suwon-demo --zone asia-northeast3-a --tunnel-through-iap -- -L 8000:localhost:8000 -N
+```
+
+- `.env`, 모델, 데이터는 VM에 있는 것을 쓴다. VM 안에서 서버만 다시 띄우려면 `bash ~/suwon_chat/scripts/vm_restart.sh`(로그는 `~/server.log`).
+- VM은 켜져 있는 동안 시간당 약 $1이 든다. 안 쓸 때는 `gcloud compute instances stop suwon-demo --zone asia-northeast3-a`.
 
 ## 웹에 올리기 (Hugging Face Spaces, PRO 구독 필요)
 
@@ -196,18 +210,22 @@ PREDICT_BACKEND=gguf python -m uvicorn suwon_chat.api:app --port 8000
 
 답변 문장은 Claude API가 쓴다. 숫자는 대화 모델이 만들지 않고, 앱 서버가 계산한 값을 도구로 받아 쓴다. 차트의 숫자는 대화 모델을 거치지 않는다.
 
+- 도구 호출은 LangChain으로 한다. 대화 모델은 `ChatAnthropic`(`chat.chat_model()`)이고, 도구 6개는 LangChain 도구(`chat.langchain_tools()`)다. `bind_tools`로 묶어 부르고, 도구 결과는 `ToolMessage`로 돌려준다. 화면에 갈 차트 자료는 도구의 artifact로 따로 간다.
+- 도구: 수치 산출 4개(응답 분포 예측 `get_prediction`, 신규 문항 예측 `predict_new_question`, 집단 비교 `compare_groups`, 전체 집단 탐색 `explore_groups`) + 근거 검색 2개(문항 검색 `search_questions`, 근거 문서 검색 `search_reports`). 신규 문항 예측은 실시간 백엔드에서만 켜진다.
+- 다른 대화 모델(로컬 모델 포함)을 쓰려면 `chat_model()`만 다른 LangChain 채팅 모델로 바꾼다. 도구와 대화 흐름은 그대로다.
+
 - 기본 모델은 요금이 가장 낮은 `claude-haiku-5-5`다. `.env`의 `CHAT_MODEL` 값만 바꾸면 상위 모델로 돈다.
 - **키가 없거나 인터넷이 끊기면** 추천 질문은 미리 저장해 둔 답변(`backend/suwon_chat/saved_answers.json`)으로 나오고 화면에 "저장된 답변"이라고 표시된다. 차트와 참고 문서는 그대로 나온다. 직접 입력한 질문은 안내 문구로 끝난다.
 - 저장된 답변을 새로 받으려면 서버를 띄운 채 `python scripts/save_answers.py`를 돌린다(요금이 든다). 받은 뒤에는 사람이 읽고 다듬는다.
 - 끊긴 상황을 미리 보려면 `ANTHROPIC_BASE_URL=http://127.0.0.1:9 python -m uvicorn suwon_chat.api:app --port 8001`.
 
-## 질문 이해 (개념 사전)
+## 문항 검색 (개념 사전)
 
 시청 담당자는 조사표 문구로 묻지 않는다("월세 사는 사람들 형편 어때?"). `concepts/개념사전.md`는 문항마다 조사가 재는 개념, 그 정의, 담당자가 쓸 법한 일상 표현을 적은 문서이고, 문항 검색은 이 사전을 덧붙인 의미 검색이다(로컬 임베딩).
 
 - 대화 모델에는 문항 목록을 주지 않는다. 문항은 `search_questions`로만 찾는다. 작은 로컬 모델은 문항 목록 전체를 받아 판단하기 어렵기 때문이다.
-- 답변 위의 **질문 이해** 칸은 같은 질문을 단어 검색(RAG 없음)과 개념 사전 검색(RAG)으로 각각 찾은 문항 후보를 나란히 보인다. 답변에 쓴 문항은 표시된다.
-- 근거 단계 `data`는 단어 검색만, `full`은 개념 사전 검색을 쓴다.
+- 에이전트 작업 과정의 **문항 검색(RAG)** 단계에 찾은 문항 후보가 나오고, 답변에 쓴 문항은 표시된다.
+- 근거 단계 `data`는 단어 검색만, `full`은 개념 사전 검색을 쓴다. 화면은 늘 `full`이고, `none`·`data`는 API(`/api/chat`의 `grounding`)로 직접 견줄 때만 쓴다.
 - 사전을 고치면 `python -m suwon_chat.concepts`로 색인을 다시 만든다.
 - 담당자식 질문 40개로 검색 방식을 견준다: `cd backend && python ../scripts/eval_question_search.py --show`. 1순위 적중은 단어 검색 8/20·8/20, 개념 사전 검색 16/20·19/20이다(2026-11-20).
 
@@ -262,14 +280,14 @@ backend/suwon_chat/
   quantized.py     양자화 백엔드 (CPU, llama.cpp)
   live_check.py    실시간·양자화 예측을 저장된 예측과 비교
   reports.py       참고 문서 색인과 검색 (로컬 임베딩)
-  chat.py          대화 모델(Claude API)과 도구
+  chat.py          대화 모델(LangChain + Claude API)과 도구 6개
   saved.py         저장된 답변,  saved_answers.json · scenarios.json
   api.py           앱 서버
 frontend/src/      화면 (React + TypeScript). 차트는 라이브러리 없이 직접 그렸다
 source_data/       앱이 읽는 원본 자료 (정리본에서 필요한 파일만 고른 것)
 adapters/          LoRA 어댑터 세 개 (safetensors와 llama.cpp용 gguf)
 reports/           시연용 가상 보고서 12편
-scripts/           서버 실행, 답변 확인·저장, 어댑터 변환, 자료 묶음 만들기, 공유(share.sh)·배포(deploy_cloudrun.sh, deploy_hf.py)
+scripts/           서버 실행, 답변 확인·저장, 어댑터 변환, 자료 묶음 만들기, 공유(share.sh)·배포(deploy_cloudrun.sh, deploy_vm.sh, deploy_hf.py)
 deploy/hf/         Spaces 소개(설정 머리말)
 docs/OVERVIEW.md   처음 보는 분을 위한 소개 (이상적인 구조, 지금의 구조, 실행 방식)
 ```

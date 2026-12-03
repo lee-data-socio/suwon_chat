@@ -358,6 +358,171 @@ class Service:
         return {"unit": "percent", "value": error * 100, "scale_points": None,
                 "text": f"응답의 약 {error * 100:.1f}%가 실측과 다른 보기에 있음"}
 
+    # ---- 집단 비교 · 전체 집단 탐색 (대화 LLM의 도구) -------------------------------
+    # 두 도구 모두 집단 사이의 차이를 '이 문항에서 모델이 틀리는 정도(예측 오차)'와 같은 잣대로 잰다.
+    # 차이 = 두 집단의 예측 분포 사이의 거리, 오차 = 예측 분포와 실측 분포 사이 거리의 집단 평균.
+    # 순서형·이분형은 WD, 명목형은 TV라 둘이 같은 단위다.
+
+    @staticmethod
+    def _gap_text(q: Question, gap: float, width: float | None) -> str:
+        if q.scale_type == "순서형" and width:
+            return f"{int(round(width)) + 1}점 척도에서 약 {gap * width:.2f}점"
+        if q.scale_type == "이분형":
+            return f"비율 차이 약 {gap * 100:.1f}%p"
+        return f"응답의 약 {gap * 100:.1f}%가 서로 다른 보기에 있음"
+
+    @staticmethod
+    def _width(p: dict) -> float | None:
+        q = p["question"]
+        return (q["scale_max"] - q["scale_min"]) if q["scale_max"] is not None else None
+
+    @staticmethod
+    def _group_value(p: dict, g: dict, option_index: int | None = None) -> tuple[str, float | None]:
+        """집단 하나를 줄 세울 값. 순서형은 예측 평균, 이분형은 첫 보기 비율, 명목형은 고른 보기의 비율."""
+        q = p["question"]
+        if q["scale_type"] == "순서형" and g["predicted_mean"] is not None:
+            return "예측_평균", round(g["predicted_mean"], 2)
+        i = 0 if option_index is None else option_index
+        return f"예측_'{q['options'][i]}'_비율_퍼센트", round(g["predicted"][i] * 100, 1)
+
+    def compare_groups(self, qkey: str, attribute: str, group_a: str, group_b: str, adapter: str) -> dict:
+        """같은 속성의 두 집단을 견주어, 예측의 차이가 이 문항의 예측 오차를 넘는지 판정한다."""
+        p = self.prediction(qkey, attribute, adapter)
+        rows = {g["group"]: g for g in p["groups"]}
+        for g in (group_a, group_b):
+            if g not in rows:
+                raise NotFound(f"{p['attribute']['label']}에 없는 집단: {g}. 있는 집단: {', '.join(rows)}")
+        if group_a == group_b:
+            raise Invalid("서로 다른 두 집단을 골라야 한다")
+        q = self.store.questions[qkey]
+        width = self._width(p)
+        a, b = rows[group_a], rows[group_b]
+        gap = distance(a["predicted"], b["predicted"], q.ordinal)
+        error = p["summary"]["error"]
+        exceeds = gap > error
+        gap_text = self._gap_text(q, gap, width)
+        error_text = f"{self._readable(q, error, width)['text']} ({p['attribute']['label']} 집단 기준)"
+
+        def row(g):
+            name, value = self._group_value(p, g)
+            out = {"집단": g["group"], "응답자수": g["n"], "표본_적음": bool(g["n"] and g["n"] <= SMALL_SAMPLE),
+                   "학습에서_뺀_집단": g["held_out"], name: self._shown(q, value)}
+            if is_nominal(q.ordinal):
+                out["예측_분포_퍼센트"] = dict(zip(q.options, (round(v * 100, 1) for v in g["predicted"])))
+            # 지난 조사(2023·2024년)의 실제 값. 예측과 견줄 참고 값이다 (없으면 넣지 않는다)
+            years = {f"{h['year']}년": h for h in g["history"] or []}
+            if years and q.scale_type == "순서형":
+                out["지난_조사_평균"] = {y: round(h["mean"], 2) for y, h in years.items() if h["mean"] is not None}
+            elif years and q.scale_type == "이분형":
+                out[f"지난_조사_'{q.options[0]}'_비율_퍼센트"] = {y: round(h["dist"][0] * 100, 1) for y, h in years.items()}
+            elif years:
+                out["지난_조사_분포_퍼센트"] = {y: dict(zip(q.options, (round(v * 100, 1) for v in h["dist"])))
+                                         for y, h in years.items()}
+            return out
+
+        if exceeds:
+            verdict = (f"두 집단의 예측 차이({gap_text})가 이 문항의 예측 오차({error_text})보다 크다. "
+                       "이 예측으로 두 집단이 다르게 답할 것이라고 말할 수 있다. "
+                       "이 AI는 집단 차이를 실제보다 작게 예측하는 경우가 많아 실제 차이는 이보다 클 수 있다.")
+        else:
+            verdict = (f"두 집단의 예측 차이({gap_text})가 이 문항의 예측 오차({error_text}) 안에 있다. "
+                       "이 예측만으로는 두 집단이 다르게 답한다고 단정할 수 없다.")
+        small = [g["group"] for g in (a, b) if g["n"] and g["n"] <= SMALL_SAMPLE]
+        return {
+            "문항": {"qkey": qkey, "문구": q.text, "종류": q.scale_type, "보기": q.options},
+            "속성": p["attribute"]["label"], "어댑터": p["adapter"]["label"],
+            "집단": [row(a), row(b)],
+            "두_집단_예측_차이_읽기": gap_text,
+            "예측_오차_읽기": error_text,
+            "오차를_넘음": exceeds,
+            "판정": verdict,
+            "주의": (f"{', '.join(small)}은(는) 응답자가 {SMALL_SAMPLE}명 이하라 실측 자체가 흔들린다." if small else None),
+        }
+
+    @staticmethod
+    def _shown(q: Question, value: float | None) -> str | None:
+        """값을 끝자리 0까지 살린 글자로 준다 (5.9와 5.69가 나란히 있으면 5.9가 작아 보인다)."""
+        if value is None:
+            return None
+        return f"{value:.2f}" if q.scale_type == "순서형" else f"{value:.1f}"
+
+    def explore_groups(self, qkey: str, adapter: str, option: str | None = None, top: int = 3) -> dict:
+        """모든 속성의 집단(33개)을 예측해, 같은 속성의 다른 집단보다 가장 높은·낮은 집단을 찾는다.
+
+        예측 모델은 속성마다 전체 수준을 조금씩 다르게 낸다(같은 문항인데 점유형태로 나눈 평균과 거주기간으로 나눈
+        평균이 다르다). 값 그대로 한 줄로 세우면 수준이 높게 나온 속성의 집단이 위를 다 채우므로, 각 집단을
+        '같은 속성 집단들의 평균에서 얼마나 벗어났나'로 세운다. 벗어난 정도는 그 속성의 예측 오차와 견준다.
+        """
+        q = self.store.questions.get(qkey)
+        if q is None or q.year != config.PREDICT_YEAR:
+            raise NotFound(f"{config.PREDICT_YEAR}년 문항이 아니다: {qkey}")
+        option_index = None
+        if q.scale_type == "이분형" and option in q.options:
+            option_index = q.options.index(option)       # 기준 보기를 정하면 그 보기의 비율로 세운다
+        if q.scale_type == "명목형":
+            if not option or option not in q.options:
+                raise Invalid(f"명목형 문항은 어느 보기의 비율로 줄 세울지 option에 보기 문구를 그대로 넣어야 한다. "
+                              f"보기: {', '.join(q.options)}")
+            option_index = q.options.index(option)
+        rows, first = [], None
+        unit = "점" if q.scale_type == "순서형" else "%p"
+        for attribute in config.ATTRIBUTE_LABELS:
+            p = self.prediction(qkey, attribute, adapter)
+            first = first or p
+            width = self._width(p)
+            values = [(g, self._group_value(p, g, option_index)[1]) for g in p["groups"]]
+            values = [(g, v) for g, v in values if v is not None]
+            if not values:
+                continue
+            base = mean(v for _, v in values)
+            error = p["summary"]["error"]
+            # 오차를 값과 같은 단위로: 순서형은 점, 비율은 %p (명목형 TV는 대략 같은 단위로 본다)
+            error_in_unit = error * width if q.scale_type == "순서형" and width else error * 100
+            for g, v in values:
+                rows.append({"속성": p["attribute"]["label"], "속성_id": attribute, "집단": g["group"],
+                             "응답자수": g["n"], "표본_적음": bool(g["n"] and g["n"] <= SMALL_SAMPLE),
+                             "값": v, "차이": v - base, "_error": error_in_unit,
+                             "_error_text": self._readable(q, error, width)["text"]})
+        if not rows:
+            raise Unsupported("이 문항은 집단을 줄 세울 값이 없다")
+        rows.sort(key=lambda r: r["차이"], reverse=True)
+        name = self._group_value(first, first["groups"][0], option_index)[0]
+
+        def shown(r):
+            return {"속성": r["속성"], "집단": r["집단"], "응답자수": r["응답자수"], "표본_적음": r["표본_적음"],
+                    name: self._shown(q, r["값"]),
+                    "같은_속성_평균과의_차이": f"{r['차이']:+.2f}{unit}" if unit == "점" else f"{r['차이']:+.1f}{unit}"}
+
+        def standout(r):
+            beyond = abs(r["차이"]) > r["_error"]
+            return {"집단": r["집단"], "속성": r["속성"], "오차를_넘음": beyond,
+                    "판정": (f"{r['속성']}의 다른 집단보다 {abs(r['차이']):.2f}{unit} "
+                           f"{'높다' if r['차이'] > 0 else '낮다'}. {r['속성']} 집단의 예측 오차({r['_error_text']})"
+                           f"{'보다 크다.' if beyond else ' 안에 있어 두드러진다고 단정할 수 없다.'}")}
+
+        out = {
+            "문항": {"qkey": qkey, "문구": q.text, "종류": q.scale_type, "보기": q.options},
+            "어댑터": first["adapter"]["label"],
+            "기준": name,
+            "줄_세운_방법": ("각 집단을 같은 속성 집단들의 평균에서 얼마나 벗어났는지(같은_속성_평균과의_차이)로 줄 세웠다. "
+                        "예측 모델은 속성마다 전체 수준을 조금씩 다르게 내므로 값 그대로 세우지 않는다. "
+                        "그래서 순위는 '자기 속성 안에서 두드러진 정도'다."),
+            "집단_수": len(rows),
+            "가장_높은_집단": [shown(r) for r in rows[:top]],
+            "가장_낮은_집단": [shown(r) for r in rows[-top:][::-1]],
+            "가장_높은_집단_판정": standout(rows[0]),
+            "가장_낮은_집단_판정": standout(rows[-1]),
+            "읽는_법": ("속성이 다른 집단끼리도 한 줄로 세웠다. 한 사람이 여러 속성의 집단에 함께 속하므로 서로 겹치는 집단이다. "
+                      "순위가 이웃한 집단 사이의 작은 차이는 예측 오차 안에 있으므로 순서를 단정하지 않는다."),
+        }
+        if q.scale_type == "순서형":
+            scored = [(o, v) for o, v in zip(first["question"]["options"], first["question"]["option_values"])
+                      if v is not None]
+            if scored:
+                out["점수_방향"] = f"평균이 높을수록 '{scored[-1][0]}' 쪽이고 낮을수록 '{scored[0][0]}' 쪽이다."
+        out["_top_attribute"] = rows[0]["속성_id"]
+        return out
+
     # ---- 대화 LLM에 줄 요약 ------------------------------------------------
     def prediction_brief(self, qkey: str, attribute: str, adapter: str) -> dict:
         """대화 LLM에는 차트 자료 전체가 아니라 문장에 쓸 요약만 준다. 차트 자료는 화면으로 직접 간다.
